@@ -18,6 +18,7 @@ from octop.infra.users.permissions import (
     PERMISSIONS,
     effective_permissions,
     expand_permission_grants,
+    user_has_permission,
 )
 from octop.infra.users.resource_policy import (
     normalize_max_agents,
@@ -594,6 +595,12 @@ async def patch_user(
         await server.user_manager.enable(row.username)
     if body.permissions is not None:
         await server.user_manager.set_permissions(row.username, body.permissions)
+    if body.role is not None or body.permissions is not None:
+        user = server.user_manager.get_by_id(user_id)
+        if user is not None and server.app_runtime is not None:
+            server.app_runtime.gateway.ws_hub.revoke_unauthorized_sockets(
+                user_id, may_use=lambda permission: user_has_permission(user, permission)
+            )
     if "role_name" in body.model_fields_set:
         server.services.user_repo.set_role_name(user_id, _clean_role_name(body.role_name))
     if "avatar_icon" in body.model_fields_set:

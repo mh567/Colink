@@ -13,6 +13,7 @@ from typing import Any
 from fastapi import APIRouter, Query, WebSocket, WebSocketDisconnect
 from starlette.websockets import WebSocketState
 
+from octop.api.common.user_socket import UserWebSocket, user_socket
 from octop.api.deps import resolve_user_from_token
 from octop.infra.control.mobile.adb import (
     KEYCODE_APP_SWITCH,
@@ -21,6 +22,7 @@ from octop.infra.control.mobile.adb import (
     KEYCODE_POWER,
     KEYCODE_VOLUME_DOWN,
     KEYCODE_VOLUME_UP,
+    RotationResult,
     capture_jpeg_frame,
     find_adb,
     input_text,
@@ -48,7 +50,6 @@ from octop.infra.control.mobile.h264 import (
     nal_type,
 )
 from octop.infra.control.mobile.setup import mobile_status
-from octop.infra.users.identity import User
 from octop.infra.users.permissions import user_has_permission
 from octop.infra.utils.locale import resolve_request_locale
 
@@ -112,12 +113,12 @@ def _clamp_stream_params(quality: int, max_fps: float, max_side: int) -> tuple[i
     return q, fps, side
 
 
-async def _send_json(ws: WebSocket, payload: dict[str, Any]) -> None:
+async def _send_json(ws: WebSocket | UserWebSocket, payload: dict[str, Any]) -> None:
     if ws.application_state == WebSocketState.CONNECTED:
         await ws.send_text(json.dumps(payload))
 
 
-async def _send_bytes(ws: WebSocket, payload: bytes) -> None:
+async def _send_bytes(ws: UserWebSocket, payload: bytes) -> None:
     if ws.application_state == WebSocketState.CONNECTED:
         await ws.send_bytes(payload)
 
@@ -152,7 +153,7 @@ def _auth_token_from_start(start_msg: dict[str, Any], query_token: str | None) -
 
 
 async def _stream_frames(
-    ws: WebSocket,
+    ws: UserWebSocket,
     *,
     device: str,
     quality: int,
@@ -220,7 +221,7 @@ async def _stream_frames(
 
 
 async def _stream_h264(
-    ws: WebSocket,
+    ws: UserWebSocket,
     *,
     device: str,
     frame_dims: list[int],
@@ -315,15 +316,18 @@ def _msg_device_point(
 
 
 async def _run_adb_action(
-    ws: WebSocket,
+    ws: UserWebSocket,
     *,
     action: str,
     fn: Any,
 ) -> None:
+    def run_if_allowed() -> bool:
+        return not ws.revoked and bool(fn())
+
     loop = asyncio.get_running_loop()
     try:
         ok = await asyncio.wait_for(
-            loop.run_in_executor(None, fn),
+            loop.run_in_executor(None, run_if_allowed),
             timeout=_INPUT_TIMEOUT_S,
         )
     except TimeoutError:
@@ -331,11 +335,14 @@ async def _run_adb_action(
     await _send_json(ws, {"type": "action_result", "action": action, "ok": bool(ok)})
 
 
-async def _run_adb_rotation(ws: WebSocket, *, device: str, adb: str | None) -> None:
+async def _run_adb_rotation(ws: UserWebSocket, *, device: str, adb: str | None) -> None:
+    def rotate_if_allowed() -> RotationResult | None:
+        return None if ws.revoked else toggle_portrait_landscape(device, adb=adb)
+
     loop = asyncio.get_running_loop()
     try:
         result = await asyncio.wait_for(
-            loop.run_in_executor(None, partial(toggle_portrait_landscape, device, adb=adb)),
+            loop.run_in_executor(None, rotate_if_allowed),
             timeout=_INPUT_TIMEOUT_S,
         )
     except TimeoutError:
@@ -348,6 +355,8 @@ async def _run_adb_rotation(ws: WebSocket, *, device: str, adb: str | None) -> N
                 "message": "timeout",
             },
         )
+        return
+    if result is None:
         return
     await _send_json(
         ws,
@@ -362,7 +371,7 @@ async def _run_adb_rotation(ws: WebSocket, *, device: str, adb: str | None) -> N
 
 
 async def _handle_input(
-    ws: WebSocket,
+    ws: UserWebSocket,
     msg: dict[str, Any],
     *,
     device: str,
@@ -511,10 +520,6 @@ async def mobile_stream_ws(
         return
 
     await websocket.accept()
-    stream_task: asyncio.Task[None] | None = None
-    frame_dims = [0, 0]
-    bound_device: str | None = None
-
     try:
         raw = await asyncio.wait_for(websocket.receive_text(), timeout=_START_TIMEOUT_S)
         start_msg = json.loads(raw)
@@ -530,7 +535,7 @@ async def mobile_stream_ws(
             await websocket.close(code=4001, reason="missing token")
             return
         try:
-            user: User = resolve_user_from_token(server, auth_token)
+            user = resolve_user_from_token(server, auth_token)
         except Exception as exc:
             await _send_json(
                 websocket, {"type": "error", "code": "AUTH_FAILED", "message": str(exc)}
@@ -541,7 +546,31 @@ async def mobile_stream_ws(
             await websocket.close(code=4003, reason="permission required")
             return
 
-        device = str(start_msg.get("device") or status.selected_device or "")
+        async with user_socket(
+            websocket, server.app_runtime.gateway.ws_hub, user.id, permission="mobile"
+        ) as socket:
+            await _run_mobile_stream(socket, start_msg, status.selected_device)
+    except WebSocketDisconnect:
+        pass
+    except TimeoutError:
+        with contextlib.suppress(Exception):
+            await websocket.close(code=4008, reason="start timeout")
+    except Exception:
+        logger.exception("mobile stream failed")
+    finally:
+        if websocket.application_state == WebSocketState.CONNECTED:
+            with contextlib.suppress(Exception):
+                await websocket.close()
+
+
+async def _run_mobile_stream(
+    websocket: UserWebSocket, start_msg: dict[str, Any], selected_device: str | None
+) -> None:
+    stream_task: asyncio.Task[None] | None = None
+    frame_dims = [0, 0]
+    bound_device: str | None = None
+    try:
+        device = str(start_msg.get("device") or selected_device or "")
         if not device:
             devices = list_devices()
             device = devices[0] if devices else ""
@@ -555,20 +584,17 @@ async def mobile_stream_ws(
         set_mobile_agent_control(enabled=True, device=device)
         bound_device = device
 
+        max_side_value = start_msg.get("max_side")
         quality, max_fps, max_side = _clamp_stream_params(
             int(start_msg.get("quality") or 80),
             float(start_msg.get("max_fps") or _DEFAULT_FPS),
-            int(
-                start_msg.get("max_side")
-                if start_msg.get("max_side") is not None
-                else _JPEG_MAX_SIDE_DEFAULT
-            ),
+            int(max_side_value if max_side_value is not None else _JPEG_MAX_SIDE_DEFAULT),
         )
         prefer = str(start_msg.get("codec") or "jpeg").lower()
 
         if prefer != "jpeg":
             first_frame = asyncio.Event()
-            h264_task = asyncio.create_task(
+            stream_task = asyncio.create_task(
                 _stream_h264(
                     websocket,
                     device=device,
@@ -576,21 +602,14 @@ async def mobile_stream_ws(
                     first_frame=first_frame,
                 )
             )
-            use_h264 = False
             try:
                 await asyncio.wait_for(
                     first_frame.wait(),
                     timeout=_H264_PROBE_S + _H264_FIRST_FRAME_S,
                 )
-                use_h264 = True
             except TimeoutError:
-                use_h264 = False
-            if use_h264:
-                stream_task = h264_task
-            else:
-                h264_task.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await h264_task
+                stream_task.cancel()
+                await asyncio.gather(stream_task, return_exceptions=True)
                 logger.info(
                     "mobile H.264 unavailable/stalled; falling back to JPEG (device=%s)",
                     device,
@@ -635,10 +654,6 @@ async def mobile_stream_ws(
                 logger.exception("mobile input failed (device=%s)", device)
     except WebSocketDisconnect:
         pass
-    except TimeoutError:
-        # Only the start handshake uses wait_for at this level.
-        with contextlib.suppress(Exception):
-            await websocket.close(code=4008, reason="start timeout")
     except Exception:
         logger.exception("mobile stream failed")
     finally:
@@ -646,8 +661,4 @@ async def mobile_stream_ws(
             clear_mobile_agent_control_if_device(bound_device)
         if stream_task is not None and not stream_task.done():
             stream_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await stream_task
-        if websocket.application_state == WebSocketState.CONNECTED:
-            with contextlib.suppress(Exception):
-                await websocket.close()
+            await asyncio.gather(stream_task, return_exceptions=True)

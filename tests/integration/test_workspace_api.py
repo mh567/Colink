@@ -7,10 +7,20 @@ through ``agent.workspace`` backed by ``local_shell`` on the agent dir.
 from __future__ import annotations
 
 from io import BytesIO
+from pathlib import Path
 from typing import Any
 
 import pytest
 from docx import Document
+
+from tests.support.app import octop_client, write_octop_config
+from tests.support.auth import (
+    auth_header,
+    bootstrap_admin,
+    create_agent,
+    create_user,
+    seed_openai_provider,
+)
 
 # Workspace UI semantics: leading '/' is relative to agent workspace.
 FROM_WORKSPACE = {"from_workspace": "true"}
@@ -151,6 +161,60 @@ async def test_file_routes_keep_service_data_outside_workspace_permissions(
     )
     assert response.status_code == 403
     assert response.json()["error"]["code"] == "FORBIDDEN"
+
+
+async def test_workspace_does_not_access_external_sqlite_files(tmp_path: Path) -> None:
+    home = tmp_path / "server"
+    database = tmp_path / "control.sqlite"
+    database.touch()
+    write_octop_config(home, database={"driver": "sqlite", "sqlite_path": str(database)})
+    async with octop_client(home) as (client, server):
+        assert server.services.db.path == database
+        await bootstrap_admin(client, home)
+        auth = await auth_header(client)
+        await seed_openai_provider(client, auth)
+        agent_id = await create_agent(client, auth)
+
+        for suffix in ("", "-wal", "-shm", "-journal"):
+            path = database.with_name(database.name + suffix)
+            response = await client.get(
+                f"/api/agents/{agent_id}/workspace/download",
+                headers=auth,
+                params={"path": str(path)},
+            )
+            assert response.status_code == 403
+
+
+async def test_external_workspace_is_reserved_for_its_owner(env: Any, tmp_path: Path) -> None:
+    client, _, admin, admin_agent = env
+    employee = await create_user(client, admin, username="external_owner")
+    private = tmp_path / "external-workspace"
+    private.mkdir()
+    config = {
+        "workspace_dir": str(private),
+        "providers": ["openai"],
+        "default_model": "openai:gpt-4o",
+    }
+    owner_agent = await create_agent(client, employee, config=config)
+    example = private / "example.txt"
+    example.write_text("test workspace", encoding="utf-8")
+
+    response = await client.get(
+        f"/api/agents/{owner_agent}/workspace/download",
+        headers=employee,
+        params={"path": "example.txt", **FROM_WORKSPACE},
+    )
+    assert response.content == b"test workspace"
+    response = await client.get(
+        f"/api/agents/{admin_agent}/workspace/download",
+        headers=admin,
+        params={"path": str(example)},
+    )
+    assert response.status_code == 403
+    response = await client.post(
+        "/api/agents", headers=admin, json={"name": "second", "config": config}
+    )
+    assert response.status_code == 403
 
 
 # --- upload + download ------------------------------------------------------

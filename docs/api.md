@@ -124,7 +124,7 @@ does not set these headers itself.
 | `POST`   | `/users/{id}/unlock-login` | admin | `204` (clears the lockout) |
 | `DELETE` | `/users/{id}` | admin | `204` |
 
-管理员在“用户管理”创建、停用和重置员工账号。重置口令会使旧口令和旧访问令牌失效。停用后拒绝登录及后续产品请求。
+管理员在“用户管理”创建、停用和重置员工账号。重置口令会使旧口令、旧访问令牌和等待二次验证的登录失效。停用后拒绝登录及后续产品请求。重新启用后需要重新登录。
 
 ## 本人设备接入
 
@@ -302,9 +302,12 @@ and `allow_download` still apply to users who can already view the package.
 
 ## Chat (WebSocket)
 
-The server closes dashboard chat (including Bridge) and notification WebSockets with code `4001`
-when the signed-in user changes their password, an administrator resets their password or MFA,
-or the account is disabled or deleted. Reconnecting requires a valid access token.
+The server closes chat (including Bridge), notifications, realtime speech recognition, and legacy
+control WebSockets in the same server process with code `4001` when the signed-in user changes
+their password, an administrator resets their password or MFA, or the account is disabled or deleted.
+Reconnecting requires a valid access token. Terminal, browser, desktop, mobile, ADB and Bridge
+connections also close with code `4003` when their module permission is removed. Revoked
+terminal sessions are stopped even while detached.
 
 | Path | Auth | Notes |
 |------|------|-------|
@@ -548,7 +551,11 @@ Bundled experts live in `src/octop/infra/agents/experts/library/`
 ## Workspace, skills, subagents, memory, files
 
 Workspace file operations reject server data outside the current expert's managed
-workspace. Explicit external paths remain subject to the configured backend.
+workspace, private workspaces registered to other accounts, and the configured SQLite
+database and its journal files, including paths stored outside the server data directory.
+An account cannot register a workspace that overlaps another account's external workspace.
+Explicit external paths remain subject to the configured backend.
+`~/` refers to the server process's home directory.
 
 | Method | Path | Auth | Notes |
 |--------|------|------|-------|
@@ -821,13 +828,15 @@ endpoint (public, mounted directly in `api/app.py`).
 |--------|------|------|-------|
 | `WS`/`POST`/`GET`/… | `/agents/{aid}/terminal` | owner | AI-assisted remote PTY |
 | `GET` | `/agents/{aid}/terminal/context` | owner | recent terminal context for the AI helper |
-| `WS`/`POST`/`GET`/… | `/browser/...` | user | octop-browser sessions, live stream, record/replay |
+| `WS`/`POST`/`GET`/… | `/browser/...` | user (`browser` required for live streaming) | octop-browser sessions, live stream, record/replay |
 | `POST` | `/browser/shutdown` | user | stop the current user's Octop-managed Chrome |
 | `POST` | `/agents/{aid}/upload` | agent owner only | multipart upload → `{workspace}/inbound/` |
 | `POST` | `/downloads/link` | user | multipart `file` → `{url, filename, expires_in}`: short-lived link for in-app browsers (WeChat, …) that cannot save `blob:` downloads; capped at `max_upload_mb` |
 | `GET`  | `/downloads/link/{token}` | public (token) | serve that file as an attachment until it expires (10 min); the token is the only credential |
 
 聊天附件响应中的 `access_url` 指向现有工作区下载或媒体预览接口（`/agents/{aid}/workspace/download?path=...`、`/agents/{aid}/media/preview?source=...&mime_type=...`），由登录身份校验所有权，不提供独立的 `/files/*` 附件接口。
+
+Bridge 连接仅供所有者和获明确分组授权的成员使用。获授权的其他成员可查看已共享资源与浏览器状态。共享权限撤回后，服务端会在发送下一条浏览器状态前校验权限并关闭连接。只有连接所有者可接收画面、移交或操作浏览器。
 
 ## Updates, ollama, i18n, plugins, slash, preferences
 

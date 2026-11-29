@@ -67,8 +67,10 @@ from starlette.websockets import WebSocketState
 
 from octop.api.common.agent import assert_agent_owner
 from octop.api.common.agent_workspace import resolve_agent_workspace_dir
+from octop.api.common.user_socket import UserWebSocket, user_socket
 from octop.api.deps import get_server, require_permission, resolve_user_from_token
 from octop.infra.errors import ErrorCode, OctopError
+from octop.infra.gateway.ws.ws_hub import WebSocketHub
 from octop.infra.users.permissions import user_has_permission
 from octop.infra.utils import posix_compat
 
@@ -230,6 +232,13 @@ class _PtySession:
         # Reference to the deferred reap task (keeps it from being GC'd).
         self.reap_task: asyncio.Task[None] | None = None
         self.closed = False
+        self.revoked = False
+        self.revocation = contextlib.ExitStack()
+
+    def revoke(self, _reason: ErrorCode) -> None:
+        if not self.revoked:
+            self.revoked = True
+            self.reap_task = asyncio.create_task(_destroy_session(self, cancel_pump=True))
 
     def append_scrollback(self, data: bytes) -> None:
         """Append output to the bounded scrollback buffer."""
@@ -384,6 +393,7 @@ async def _destroy_session(session: _PtySession, *, cancel_pump: bool) -> None:
     if session.closed:
         return
     session.closed = True
+    session.revocation.close()
 
     key = (session.agent_id, session.sid)
     async with _sessions_lock:
@@ -562,11 +572,26 @@ async def terminal_ws(
         await websocket.close(code=4003, reason="terminal unsupported")
         return
 
+    hub = server.app_runtime.gateway.ws_hub
+    async with user_socket(websocket, hub, user.id, permission="terminal") as socket:
+        await _run_terminal(socket, hub, user.id, agent_id, workspace_dir, session_id, cols, rows)
+
+
+async def _run_terminal(
+    websocket: UserWebSocket,
+    hub: WebSocketHub,
+    user_id: int,
+    agent_id: str,
+    workspace_dir: str,
+    session_id: str | None,
+    cols: int,
+    rows: int,
+) -> None:
     await websocket.accept()
     logger.info(
         "terminal ws accepted: agent=%s user=%s session_id=%s",
         agent_id,
-        user.id,
+        user_id,
         session_id or "-",
     )
 
@@ -587,9 +612,9 @@ async def terminal_ws(
     try:
         async with _sessions_lock:
             existing = _sessions.get(key) if persistent else None
-            if existing is not None and not existing.closed:
+            if existing is not None and not existing.closed and not existing.revoked:
                 # Ownership check: only the session's creator may re-attach.
-                if existing.user_id != user.id:
+                if existing.user_id != user_id:
                     wrong_owner = True
                 else:
                     session = existing
@@ -604,8 +629,14 @@ async def terminal_ws(
                 else:
                     try:
                         session = _spawn_pty_session(
-                            sid, agent_id, user.id, workspace_dir, cols, rows, persistent
+                            sid, agent_id, user_id, workspace_dir, cols, rows, persistent
                         )
+                        if persistent:
+                            session.revocation.enter_context(
+                                hub.track_user_socket(
+                                    user_id, session.revoke, permission="terminal"
+                                )
+                            )
                         _sessions[key] = session
                         just_spawned = True
                     except Exception as spawn_exc:
@@ -727,20 +758,13 @@ async def terminal_ws(
 
         # Race reader vs writer; whichever finishes first triggers shutdown
         # (matches the original proactive-close behaviour when the shell exits).
-        writer_task = asyncio.create_task(writer())
-        reader_task = asyncio.create_task(reader())
-        done, pending = await asyncio.wait(
-            {writer_task, reader_task},
-            return_when=asyncio.FIRST_COMPLETED,
-        )
-        for t in pending:
-            t.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await t
-        # Surface no "Task exception was never retrieved" warnings.
-        for t in done:
-            with contextlib.suppress(Exception):
-                t.result()
+        tasks = {asyncio.create_task(writer()), asyncio.create_task(reader())}
+        try:
+            await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
     except Exception as exc:  # pragma: no cover - defensive
         logger.exception("terminal session failed")
         if websocket.application_state == WebSocketState.CONNECTED:
@@ -764,9 +788,6 @@ async def terminal_ws(
                     _arm_detach_cleanup(session)
                 else:
                     await _destroy_session(session, cancel_pump=True)
-        if websocket.application_state == WebSocketState.CONNECTED:
-            with contextlib.suppress(Exception):
-                await websocket.close()
         logger.info("terminal websocket closed: agent=%s sid=%s", agent_id, close_sid)
 
 

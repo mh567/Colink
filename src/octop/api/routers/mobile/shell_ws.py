@@ -16,6 +16,7 @@ from typing import Any
 from fastapi import APIRouter, Query, WebSocket, WebSocketDisconnect
 from starlette.websockets import WebSocketState
 
+from octop.api.common.user_socket import UserWebSocket, user_socket
 from octop.api.deps import resolve_user_from_token
 from octop.infra.control.mobile.adb import find_adb, list_devices
 from octop.infra.users.identity import User
@@ -44,7 +45,7 @@ def _write_pty(fd: int, data: bytes) -> None:
     os.write(fd, data)
 
 
-async def _send_json(ws: WebSocket, payload: dict[str, Any]) -> None:
+async def _send_json(ws: WebSocket | UserWebSocket, payload: dict[str, Any]) -> None:
     if ws.application_state == WebSocketState.CONNECTED:
         await ws.send_text(json.dumps(payload))
 
@@ -80,6 +81,15 @@ async def adb_shell_ws(
         await websocket.close(code=4003, reason="permission required")
         return
 
+    async with user_socket(
+        websocket, server.app_runtime.gateway.ws_hub, user.id, permission="mobile"
+    ) as socket:
+        await _run_adb_shell(socket, adb, serial, cols, rows)
+
+
+async def _run_adb_shell(
+    websocket: UserWebSocket, adb: str, serial: str | None, cols: int, rows: int
+) -> None:
     device = (serial or "").strip()
     connected = await asyncio.to_thread(list_devices)
     if not device or device not in connected:

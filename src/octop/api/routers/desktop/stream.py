@@ -13,6 +13,7 @@ from typing import Any
 from fastapi import APIRouter, Query, WebSocket, WebSocketDisconnect
 from starlette.websockets import WebSocketState
 
+from octop.api.common.user_socket import UserWebSocket, user_socket
 from octop.api.deps import resolve_user_from_token
 from octop.infra.control.desktop.input import canvas_to_screen, run_desktop_action
 from octop.infra.control.desktop.session import (
@@ -27,7 +28,6 @@ from octop.infra.control.desktop.session import (
 )
 from octop.infra.control.desktop.setup import desktop_status
 from octop.infra.errors import ErrorCode, OctopError
-from octop.infra.users.identity import User
 from octop.infra.users.permissions import user_has_permission
 from octop.infra.utils.locale import resolve_request_locale
 
@@ -51,7 +51,7 @@ def _clamp_stream_params(quality: int, max_fps: float) -> tuple[int, float]:
     return q, fps
 
 
-async def _send_json(ws: WebSocket, payload: dict[str, Any]) -> None:
+async def _send_json(ws: WebSocket | UserWebSocket, payload: dict[str, Any]) -> None:
     if ws.application_state == WebSocketState.CONNECTED:
         await ws.send_text(json.dumps(payload))
 
@@ -99,7 +99,7 @@ async def _capture_frame(session: DesktopSession, quality: int) -> dict[str, Any
 
 
 async def _stream_loop(
-    ws: WebSocket,
+    ws: UserWebSocket,
     session: DesktopSession,
     *,
     quality: int,
@@ -144,7 +144,7 @@ async def _stream_loop(
 
 
 async def _handle_input(
-    ws: WebSocket,
+    ws: UserWebSocket,
     session: DesktopSession,
     msg: dict[str, Any],
     *,
@@ -245,24 +245,6 @@ async def desktop_stream_ws(
         return
 
     await websocket.accept()
-    user: User | None = None
-    session: DesktopSession | None = None
-    stream_task: asyncio.Task[None] | None = None
-    frame_dims = [0, 0]
-    user_id = ""
-    replaced = False
-
-    async def _force_disconnect() -> None:
-        nonlocal stream_task, replaced
-        replaced = True
-        if stream_task is not None and not stream_task.done():
-            stream_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await stream_task
-        if websocket.application_state == WebSocketState.CONNECTED:
-            with contextlib.suppress(Exception):
-                await websocket.close(code=4000, reason="replaced by new connection")
-
     try:
         raw = await asyncio.wait_for(websocket.receive_text(), timeout=_START_TIMEOUT_S)
         start_msg = json.loads(raw)
@@ -289,7 +271,43 @@ async def desktop_stream_ws(
             await websocket.close(code=4003, reason="permission required")
             return
 
-        user_id = str(user.id)
+        async with user_socket(
+            websocket, server.app_runtime.gateway.ws_hub, user.id, permission="desktop"
+        ) as socket:
+            await _run_desktop_stream(socket, str(user.id), start_msg, locale)
+    except TimeoutError:
+        await _send_json(websocket, {"type": "error", "message": "timed out waiting for start"})
+    except WebSocketDisconnect:
+        pass
+    except Exception as exc:
+        logger.exception("desktop stream failed")
+        await _send_json(websocket, {"type": "error", "message": str(exc)})
+        await _send_json(websocket, {"type": "status", "status": "error"})
+    finally:
+        if websocket.application_state == WebSocketState.CONNECTED:
+            with contextlib.suppress(Exception):
+                await websocket.close()
+
+
+async def _run_desktop_stream(
+    websocket: UserWebSocket, user_id: str, start_msg: dict[str, Any], locale: str
+) -> None:
+    session: DesktopSession | None = None
+    stream_task: asyncio.Task[None] | None = None
+    frame_dims = [0, 0]
+    replaced = False
+
+    async def _force_disconnect() -> None:
+        nonlocal stream_task, replaced
+        replaced = True
+        if stream_task is not None and not stream_task.done():
+            stream_task.cancel()
+            await asyncio.gather(stream_task, return_exceptions=True)
+        if websocket.application_state == WebSocketState.CONNECTED:
+            with contextlib.suppress(Exception):
+                await websocket.close(code=4000, reason="replaced by new connection")
+
+    try:
         monitor = int(start_msg.get("monitor") or 0)
         quality, max_fps = _clamp_stream_params(
             int(start_msg.get("quality") or 80),
@@ -356,8 +374,6 @@ async def desktop_stream_ws(
                     )
                 except Exception:
                     logger.exception("desktop input failed")
-    except TimeoutError:
-        await _send_json(websocket, {"type": "error", "message": "timed out waiting for start"})
     except WebSocketDisconnect:
         pass
     except Exception as exc:
@@ -366,14 +382,9 @@ async def desktop_stream_ws(
             await _send_json(websocket, {"type": "error", "message": str(exc)})
             await _send_json(websocket, {"type": "status", "status": "error"})
     finally:
-        if user_id:
-            await clear_user_stream(user_id, _force_disconnect)
+        await clear_user_stream(user_id, _force_disconnect)
         if stream_task is not None and not stream_task.done():
             stream_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await stream_task
-        if session is not None and user_id and not replaced:
+            await asyncio.gather(stream_task, return_exceptions=True)
+        if session is not None and not replaced:
             await release_session(user_id=user_id, session=session)
-        if websocket.application_state == WebSocketState.CONNECTED:
-            with contextlib.suppress(Exception):
-                await websocket.close()

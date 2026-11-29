@@ -15,7 +15,7 @@ from octop.infra.voice import realtime
 from octop.infra.voice.manager import VoiceManager
 from octop.infra.voice.realtime import RealtimeEvent
 from tests.support.app import octop_client
-from tests.support.auth import auth_header, bootstrap_admin
+from tests.support.auth import auth_header, bootstrap_admin, create_user, resolve_user_id
 from tests.support.http import ws_connect, ws_token
 
 TENCENT_REALTIME_EXTRA = {
@@ -153,6 +153,25 @@ async def test_realtime_must_be_configured(env: Any, monkeypatch: pytest.MonkeyP
         assert frame["code"] == ErrorCode.VOICE_REALTIME_UNAVAILABLE.value
         with pytest.raises(WebSocketDisconnect):
             await ws.receive_json()
+
+
+async def test_account_disabling_ends_live_transcription(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    c, srv, admin = env
+    employee = await create_user(c, admin, username="speaker", permissions=[])
+    user_id = await resolve_user_id(c, admin, "speaker")
+    _enable_realtime(srv)
+    session = _install_fake_session(monkeypatch, [])
+
+    async with _stream_ws(c, employee) as ws:
+        assert await ws.receive_json() == {"type": "ready"}
+        response = await c.patch(f"/api/users/{user_id}", headers=admin, json={"disabled": True})
+        assert response.status_code == 200
+        with pytest.raises(WebSocketDisconnect) as closed:
+            await ws.receive_json(timeout=1)
+        assert closed.value.code == 4001
+    assert session.closed
 
 
 async def test_upstream_handshake_failure_is_reported(

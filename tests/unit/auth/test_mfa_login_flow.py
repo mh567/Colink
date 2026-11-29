@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 
 import httpx
@@ -13,6 +14,7 @@ from tests.support.auth import TEST_PASSWORD, bootstrap_admin
 from octop.api.app import build_app
 from octop.infra.auth.mfa import totp as totp_mod
 from octop.infra.auth.mfa.service import MfaService
+from octop.infra.db.repos.auth_challenges import KIND_MFA
 from octop.infra.errors import ErrorCode, OctopError
 from octop.infra.server import OctopServer
 
@@ -56,6 +58,9 @@ async def test_login_mfa_required_then_verify(env) -> None:
     assert server.user_manager is not None and server.services is not None
     user = server.user_manager.get("admin")
     assert user is not None
+    account = server.services.user_repo.get(user.id)
+    assert account is not None
+    server.services.user_repo.set_password_hash(user.id, account.password_hash)
     secret = _enroll_totp(server, user.id, user.username)
 
     r = await client.post(
@@ -82,6 +87,36 @@ async def test_login_mfa_required_then_verify(env) -> None:
     )
     assert me.status_code == 200
     assert me.json()["username"] == "admin"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("account_change", ["password", "disable_then_enable"])
+async def test_mfa_challenge_guard_rejects_prior_account_version(env, account_change: str) -> None:
+    server, _client = env
+    assert server.services is not None and server.user_manager is not None
+    user = server.user_manager.get("admin")
+    assert user is not None
+    account = server.services.user_repo.get(user.id)
+    assert account is not None
+    challenge = server.services.auth_challenge_repo.insert(
+        kind=KIND_MFA, jti="test-challenge-id", user_id=user.id, expires_at=int(time.time()) + 60
+    )
+    payload = {
+        "sub": user.id,
+        "jti": challenge.jti,
+        "mfa_version": account.mfa_version,
+        "password_version": account.password_version,
+    }
+
+    if account_change == "password":
+        server.services.user_repo.set_password_hash(user.id, account.password_hash)
+    else:
+        server.services.user_repo.set_disabled(user.id, True)
+        server.services.user_repo.set_disabled(user.id, False)
+
+    with pytest.raises(OctopError) as exc:
+        MfaService(server.services)._require_live_mfa_challenge(payload)
+    assert exc.value.code == ErrorCode.MFA_INVALID
 
 
 @pytest.mark.asyncio

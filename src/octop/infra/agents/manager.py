@@ -60,6 +60,7 @@ from octop.infra.agents.settings.runtime_limits import (
 from octop.infra.agents.settings.runtime_limits import (
     resolve_context_max_tokens as config_context_max_tokens,
 )
+from octop.infra.agents.workspace.dir import assert_external_workspace_available
 from octop.infra.backend.docker_spec import (
     enrich_docker_backend_spec,
     inject_docker_global_environment,
@@ -821,6 +822,13 @@ class AgentManager:
 
             # Create-time: user-assigned workspace_dir wins; otherwise default+encode.
             # After insert, resolve_workspace_dir reads the DB value as source of truth.
+            assert_external_workspace_available(
+                config,
+                repo=self._repos.agent_repo,
+                paths=self._paths,
+                owner_id=spec.user_id,
+                agent_id=agent_id,
+            )
             seed_workspace_dir_on_create(config, paths=self._paths, agent_id=agent_id)
             # ``system_files_path`` is an internal layout control and must not
             # be user-configurable. New agents always use the default prefix.
@@ -1118,6 +1126,13 @@ class AgentManager:
                 self._assert_named_storage_backends(
                     owner_row.user_id,
                     parsed_profile_cfg.get("backend"),
+                )
+                assert_external_workspace_available(
+                    parsed_profile_cfg,
+                    repo=self._repos.agent_repo,
+                    paths=self._paths,
+                    owner_id=owner_row.user_id,
+                    agent_id=agent_id,
                 )
             lifted = extract_profile_from_config(parsed_profile_cfg)
             kwargs["config_json"] = dumps_config(parsed_profile_cfg)

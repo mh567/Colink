@@ -38,6 +38,17 @@ def host_home_dir() -> Path:
     return Path(os.path.realpath(os.path.expanduser(str(Path.home()))))
 
 
+def is_within_host_path(path: Path, root: Path) -> bool:
+    if path.is_relative_to(root):
+        return True
+    # macOS volumes may be case-insensitive without canonicalizing path spelling.
+    prefix = path.parts[: len(root.parts)]
+    if tuple(part.casefold() for part in prefix) == tuple(part.casefold() for part in root.parts):
+        with contextlib.suppress(OSError):
+            return Path(*prefix).samefile(root)
+    return False
+
+
 def host_fs_tree_root() -> str:
     """Browse-tree / UI default root for unrestricted users.
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import getpass
 import os
 from pathlib import Path
 
@@ -75,6 +76,18 @@ def test_configured_workspaces_keep_explicit_external_root(tmp_path: Path) -> No
     with pytest.raises(OctopError) as forbidden:
         workspace.assert_workspace_config_paths(
             {**config, "workspace_dir": str(data_root)}, data_root=data_root
+        )
+    assert forbidden.value.code is ErrorCode.FORBIDDEN
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Named home expansion is OS-specific")
+def test_workspace_policy_allows_current_home_without_resolving_named_homes(tmp_path: Path) -> None:
+    data_root = tmp_path / "service-data"
+    workspace.assert_workspace_host_path(Path("~/notes.txt"), data_root=data_root, agent_id="owner")
+
+    with pytest.raises(OctopError) as forbidden:
+        workspace.assert_workspace_host_path(
+            Path(f"~{getpass.getuser()}/notes.txt"), data_root=data_root, agent_id="owner"
         )
     assert forbidden.value.code is ErrorCode.FORBIDDEN
 
