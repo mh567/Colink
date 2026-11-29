@@ -487,7 +487,16 @@ PostgreSQL 模式下，`capability.checks.vector_available` 表示当前应用�
 
 资料撤回清理失败时保留 `withdrawn` 状态，可重试移除，原文预览和下载不再开放。目录撤回期间不允许在其下新建或导入文件，返回 `409 KNOWLEDGE_WITHDRAWAL_IN_PROGRESS`。`POST /knowledge-bases/citation-status` 接收最多 200 条 `{refs: [{kb_id, doc_id}]}` 引用，返回 `{withdrawn: [{kb_id, doc_id}]}`；已撤回、已删除或当前用户不可读的来源均列入结果，不返回文档内容。
 
-本轮真实内网聊天、流式、工具调用、embedding 维度/配额与 PostgreSQL/pgvector 服务联测留待最终验收。受控测试不代表这些项目已通过；测试配置、启用状态及最近结果均持久化在原有数据库，不新增推理或向量服务。
+### T03 模型联测
+
+2026-11-29，使用 `6a2ca0c3` 在麒麟 V10 SP1 ARM64 虚拟机上联测。经确认，本轮使用公网测试网关验证功能可行性。
+
+- 在 Colink 分别保存聊天与 embedding 配置，重启服务后重新读取，配置仍保留。管理员和员工可访问的配置响应均未返回统一凭据。
+- 对 `deepseek-flash` 调用 Colink 的 `POST /admin/providers/{id}/test`，普通聊天（`chat`）和工具调用探测（`tools`）均通过。员工经普通对话入口收到真实流式回复。
+- 用 `qwen-flash` 直接向网关的 `POST /chat/completions` 发送三次请求，依次测试普通聊天、流式（`stream: true`）和工具调用（传入 `tools` 并通过 `tool_choice` 指定测试工具 `colink_probe`）。三次均由网关返回 `502`。该模型在 Colink 中的失败提示未测。
+- 向网关的 `POST /embeddings` 提交两条测试文本，`bge-m3` 返回两条 1024 维向量，换成无效模型 ID 后返回 `404`。在 Colink 使用同一网关进行私人检索时，Colink 拦截了公网地址、提示检索失败，未向网关发送查询。
+
+正式内网连通性、断公网运行、实际配额、Colink 接入真实企业向量服务及该服务故障后普通聊天能否继续使用、PostgreSQL/pgvector 实际服务，均未在本轮验证。
 
 ## Models
 
