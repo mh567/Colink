@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { lstatSync, writeFileSync } from "node:fs";
 import {
   mkdir,
   mkdtemp,
@@ -10,9 +11,9 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { LocalFiles } from "./local-files.js";
+import { LocalFiles, type DocxOutput } from "./local-files.js";
 
 const session = {
   accessToken: "test-token",
@@ -20,6 +21,14 @@ const session = {
   conversationId: "draft:test",
   locale: "zh" as const,
 };
+
+function publishFixture(output: DocxOutput, bytes: Buffer) {
+  const parent = lstatSync(dirname(output.path), { bigint: true });
+  if (parent.dev !== output.parent.dev || parent.ino !== output.parent.ino)
+    throw new Error("LOCAL_SCOPE_UNSAFE_PATH");
+  writeFileSync(output.path, bytes, { flag: "wx" });
+  return lstatSync(output.path, { bigint: true });
+}
 
 test("selected Chinese text is used once without changing or uploading its original", async () => {
   const dir = await realpath(await mkdtemp(join(tmpdir(), "colink-files-")));
@@ -46,6 +55,138 @@ test("selected Chinese text is used once without changing or uploading its origi
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test("DOCX generation only writes a new file at the picked destination", async () => {
+  await fixture(async (file, dir) => {
+    const other = join(dir, "其他资料.txt");
+    const output = join(dir, "会议汇总.docx");
+    await writeFile(other, "第二条会议决定");
+    const local = new LocalFiles(async () => 7);
+    const scopes = await local.select(
+      { ...session, kind: "files" },
+      async () => [file, other],
+    );
+    const request = {
+      ...session,
+      ids: scopes.map(({ id }) => id),
+      instruction: "整理纪要",
+    };
+    const document = Buffer.from("test document bytes");
+    const generate = async (text: string) => {
+      assert.match(text, /仅在本机选择的文本/);
+      assert.match(text, /第二条会议决定/);
+      assert.ok(!text.includes(dir));
+      assert.ok(!text.includes("资料.txt"));
+      return document;
+    };
+    const result = await local.createDocx(
+      request,
+      async () => output,
+      generate,
+      publishFixture,
+    );
+    assert.equal(result?.name, "会议汇总.docx");
+    assert.deepEqual(await readFile(output), document);
+    assert.equal(await readFile(file, "utf8"), "仅在本机选择的文本");
+    assert.equal(await readFile(other, "utf8"), "第二条会议决定");
+    let opened = "";
+    await local.openDocx({ ...session, id: result!.id }, async (path) => {
+      opened = path;
+      return "";
+    });
+    assert.equal(opened, output);
+    await assert.rejects(
+      local.createDocx(
+        request,
+        async () => join(dir, "另外.docx"),
+        generate,
+        publishFixture,
+      ),
+      /LOCAL_SCOPE_REVOKED/,
+    );
+    const [newScope] = await local.select(
+      { ...session, kind: "files" },
+      async () => [file],
+    );
+    await assert.rejects(
+      local.createDocx(
+        { ...request, ids: [newScope!.id] },
+        async () => output,
+        generate,
+        publishFixture,
+      ),
+      /LOCAL_DOCX_EXISTS/,
+    );
+    assert.deepEqual(await readFile(output), document);
+  });
+});
+
+test("DOCX save is blocked when authority is lost, the directory changes, or the task is cancelled", async () => {
+  await fixture(async (file, dir) => {
+    for (const cause of ["account", "directory", "cancel"] as const) {
+      let authorized = true;
+      const local = new LocalFiles(async () => {
+        if (!authorized) throw new Error("disabled account");
+        return 7;
+      });
+      const folder = join(dir, cause);
+      await mkdir(folder);
+      const path = join(folder, "成果.docx");
+      const [scope] = await local.select(
+        { ...session, kind: "files" },
+        async () => [file],
+      );
+      await assert.rejects(
+        local.createDocx(
+          { ...session, ids: [scope!.id], instruction: "整理资料" },
+          async () => path,
+          async () => {
+            if (cause === "account") authorized = false;
+            if (cause === "cancel") local.clear();
+            if (cause === "directory") {
+              await rename(folder, `${folder}-original`);
+              await mkdir(folder);
+            }
+            return Buffer.from("document");
+          },
+          publishFixture,
+        ),
+        /LOCAL_SCOPE_AUTH_FAILED|LOCAL_SCOPE_UNSAFE_PATH|LOCAL_SCOPE_REVOKED/,
+      );
+      await assert.rejects(readFile(path), { code: "ENOENT" });
+    }
+  });
+});
+
+test("an account switch cannot open a DOCX made by the previous employee", async () => {
+  await fixture(async (file, dir) => {
+    const local = new LocalFiles(async ({ accessToken }) =>
+      accessToken === "test-token" ? 7 : 8,
+    );
+    const [scope] = await local.select(
+      { ...session, kind: "files" },
+      async () => [file],
+    );
+    const result = await local.createDocx(
+      { ...session, ids: [scope!.id], instruction: "整理资料" },
+      async () => join(dir, "成果.docx"),
+      async () => Buffer.from("complete"),
+      publishFixture,
+    );
+    await assert.rejects(
+      local.openDocx(
+        { ...session, accessToken: "other-token", id: result!.id },
+        async () => {
+          assert.fail(
+            "the desktop must not dispatch the previous employee's file",
+          );
+        },
+      ),
+      /LOCAL_SCOPE_IDENTITY_CHANGED/,
+    );
+    assert.equal(await readFile(join(dir, "成果.docx"), "utf8"), "complete");
+  });
 });
 
 async function fixture(

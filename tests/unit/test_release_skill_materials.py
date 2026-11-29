@@ -343,8 +343,12 @@ def test_desktop_release_validates_the_reused_portable_archive(
     (runtime / "python3").chmod(0o755)
     packages = staging / "packages"
     packages.mkdir()
-    for name in ("octop", "fastapi", "langchain_core", "langchain_openai", "pptx", "octop_browser"):
+    for name in ("fastapi", "langchain_core", "langchain_openai", "pptx", "octop_browser"):
         (packages / f"{name}.py").touch()
+    codec = packages / "octop/infra/utils/docx_pipe.py"
+    codec.parent.mkdir(parents=True)
+    (packages / "octop/__init__.py").touch()
+    codec.touch()
     for name, version in (
         ("reportlab", "4.4.9"),
         ("pypdf", "6.0"),

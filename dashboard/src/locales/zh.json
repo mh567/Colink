@@ -7791,10 +7791,18 @@
     "action": "在本机使用",
     "selectFiles": "选择本机文件",
     "selectFolder": "选择本机目录",
-    "supportedHint": "仅为本次消息读取所选 TXT、MD 或 CSV 文件",
+    "supportedHint": "本次可读取 TXT、MD、CSV。DOCX 资料可用于生成新 DOCX。",
     "desktopRequired": "请使用桌面客户端读取本机文件",
     "scopeTitle": "本次消息可用的本机资料",
-    "scopeHint": "仅本次消息可读取所选 TXT、MD 和 CSV 文件，必要文本会发送到内网模型，原文件保留在本机。移除范围无法撤回已经送入会话的内容。",
+    "scopeHint": "原文件保留在本机，仅将本次所需文本发送给企业模型。移除资料无法撤回已发送的文本。",
+    "createDocx": "生成 DOCX",
+    "docxInstruction": "请在输入框填写不超过 8,000 字的文档要求。",
+    "cancelDocx": "取消生成",
+    "openDocx": "打开 {{name}}",
+    "docxStatus": {
+      "working": "正在生成 DOCX…",
+      "cancelled": "已取消生成 DOCX。"
+    },
     "remove": "移除 {{name}}",
     "cancel": "取消本机读取",
     "waitForReply": "请等待当前回复结束后再发送本机资料。",
@@ -7810,7 +7818,13 @@
       "LOCAL_SCOPE_LIMIT": "所选资料超过读取限制，请减少文件或缩小范围。",
       "LOCAL_SCOPE_UNSAFE_PATH": "文件路径已变化或超出所选范围，请重新选择。",
       "LOCAL_SCOPE_READ_FAILED": "无法读取本机资料，请检查文件后重试。",
-      "LOCAL_SCOPE_EMPTY": "所选范围内没有可读取的文本文件。"
+      "LOCAL_SCOPE_EMPTY": "所选范围内没有可读取的文本文件。",
+      "LOCAL_DOCX_EXISTS": "目标文件已存在，请选择新文件名。",
+      "LOCAL_DOCX_SAVE_FAILED": "无法保存 DOCX，请核对保存位置。",
+      "LOCAL_DOCX_OPEN_FAILED": "无法打开 DOCX，请检查文件和文档编辑器。",
+      "LOCAL_DOCX_INVALID_FILE": "无法读取所选 DOCX，请检查文件是否完整且有正文。",
+      "LOCAL_DOCX_RUNTIME_MISSING": "缺少 DOCX 所需的运行环境，请安装完整客户端。",
+      "LOCAL_DOCX_GENERATION_FAILED": "无法生成 DOCX，请检查企业内网模型后重试。"
     }
   }
 }

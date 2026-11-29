@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
@@ -10,8 +11,10 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
 from octop.api.common.agent import assert_agent_access
-from octop.api.deps import current_user, get_server
-from octop.api.routers.chat.models import HitlResumeBody, PolishBody
+from octop.api.common.private_body import PrivateBodyRoute
+from octop.api.deps import authenticate_request, current_user, get_server
+from octop.api.routers.chat.history import _require_thread
+from octop.api.routers.chat.models import HitlResumeBody, LocalDocxBody, LocalDocxText, PolishBody
 from octop.api.routers.chat.sse import format_sse
 from octop.i18n import error_message
 from octop.i18n.domains.slash import tr as slash_tr
@@ -27,6 +30,7 @@ from octop.infra.agents.experts.catalog import (
 from octop.infra.agents.settings.profile import welcome_from_row
 from octop.infra.agents.teams import is_team_agent
 from octop.infra.agents.teams.welcome import team_host_welcome_payload
+from octop.infra.control.intranet_model import generate_chat_docx_text
 from octop.infra.errors import ErrorCode
 from octop.infra.gateway.hitl.coordinator import (
     HitlChannelCoordinator,
@@ -39,7 +43,59 @@ from octop.infra.text_assist import require_host_models, run_text_assist
 from octop.infra.utils.locale import normalize_locale, resolve_request_locale
 
 router = APIRouter()
+private_body_router = APIRouter(route_class=PrivateBodyRoute)
 logger = logging.getLogger(__name__)
+
+
+@private_body_router.post(
+    "/agents/{agent_id}/chat/local-docx",
+    summary="Generate DOCX text using the active enterprise model",
+)
+async def generate_local_docx(
+    agent_id: str,
+    body: LocalDocxBody,
+    request: Request,
+    user: Any = Depends(current_user),
+    server: Any = Depends(get_server),
+) -> LocalDocxText:
+    """Accept extracted text only. The desktop owns the file selection and save."""
+
+    def authorize() -> None:
+        active_user = authenticate_request(request, server)
+        if body.thread_id is None:
+            assert_agent_access(server, agent_id, active_user)
+        else:
+            _require_thread(server, agent_id, body.thread_id, active_user, None)
+
+    async def wait_for_disconnect() -> None:
+        while (await request.receive())["type"] != "http.disconnect":
+            pass
+
+    generation = asyncio.create_task(
+        generate_chat_docx_text(
+            server.services,
+            require_host_models(server),
+            user,
+            instruction=body.instruction,
+            text=body.text,
+            authorize=authorize,
+        )
+    )
+    disconnected = asyncio.create_task(wait_for_disconnect())
+    try:
+        done, _ = await asyncio.wait(
+            {generation, disconnected}, return_when=asyncio.FIRST_COMPLETED
+        )
+        if disconnected in done:
+            raise HTTPException(status_code=499, detail="Client disconnected")
+        return LocalDocxText(text=generation.result())
+    finally:
+        generation.cancel()
+        disconnected.cancel()
+        await asyncio.gather(generation, disconnected, return_exceptions=True)
+
+
+router.include_router(private_body_router)
 
 
 @router.get("/agents/{agent_id}/chat/welcome", summary="Chat welcome quick cards")

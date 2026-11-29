@@ -8,13 +8,16 @@ import binascii
 import json
 import secrets
 import time
-from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
+from octop.infra.control.intranet_model import (
+    request_intranet_text,
+    require_intranet_model,
+)
 from octop.infra.db.repos.devices import DeviceRow as DeviceRow
 from octop.infra.db.repos.devices import DeviceStatus as DeviceStatus
 from octop.infra.db.services import SharedServices
@@ -495,9 +498,10 @@ class DeviceManager:
         def validate_resources() -> None:
             if self.services.settings_repo.get_active_model() != (provider, model_id):
                 raise OctopError(ErrorCode.FORBIDDEN, "enterprise model changed during query")
-            self._require_intranet_model(user, ref, error_code)
+            require_intranet_model(self.services, user, ref, error_code)
 
-        return await self._request_intranet_text(
+        return await request_intranet_text(
+            self.services,
             models,
             provider=provider,
             ref=ref,
@@ -604,9 +608,10 @@ class DeviceManager:
                     raise OctopError(
                         ErrorCode.FORBIDDEN, "expert configuration changed during task"
                     )
-            self._require_intranet_model(user, ref, error_code)
+            require_intranet_model(self.services, user, ref, error_code)
 
-        result = await self._request_intranet_text(
+        result = await request_intranet_text(
+            self.services,
             models,
             provider=provider,
             ref=ref,
@@ -619,61 +624,6 @@ class DeviceManager:
         )
         if not isinstance(result, str) or not result.strip() or len(result) > 60000:
             raise OctopError(error_code, "invalid generated document text")
-        return result
-
-    def _require_intranet_model(self, user: User, ref: str, error_code: ErrorCode) -> None:
-        from octop.infra.agents.providers.store import ProviderStore
-        from octop.infra.users.groups import model_ref_allowed
-
-        providers = ProviderStore(provider_repo=self.services.provider_repo)
-        if not providers.is_model_ref_usable(ref):
-            raise OctopError(error_code, "selected enterprise model unavailable")
-        if not model_ref_allowed(
-            self.services.repos, user_id=user.id, is_admin=False, model_ref=ref
-        ):
-            raise OctopError(ErrorCode.FORBIDDEN, "model not authorized")
-
-    async def _request_intranet_text(
-        self,
-        models: HostModelFactory,
-        *,
-        provider: str,
-        ref: str,
-        prompt: str,
-        system: str,
-        authorize: Callable[[], None],
-        validate_resources: Callable[[], None],
-        error_code: ErrorCode,
-        operation: str,
-    ) -> str:
-        from octop.infra.utils.ssrf_guard import resolve_intranet_endpoint
-
-        validate_resources()
-        try:
-            row = self.services.provider_repo.get_by_name(provider)
-            if row is None or not row.base_url:
-                raise ValueError("active enterprise model unavailable")
-            host, pin_ip = await resolve_intranet_endpoint(row.base_url)
-            authorize()
-            validate_resources()
-            async with asyncio.timeout(120):
-                result = await models.ainvoke_intranet_text(
-                    ref,
-                    prompt,
-                    system=system,
-                    base_url=row.base_url,
-                    host=host,
-                    pin_ip=pin_ip,
-                )
-        except OctopError as exc:
-            if exc.code in {ErrorCode.FORBIDDEN, ErrorCode.RESOURCE_NOT_ALLOWED}:
-                raise
-            raise OctopError(error_code, f"{operation} failed") from None
-        except Exception:
-            # Provider errors can contain credentials and submitted content.
-            raise OctopError(error_code, f"{operation} failed") from None
-        authorize()
-        validate_resources()
         return result
 
     def list(self, user: User, *, managed: bool = False) -> list[DeviceRow]:

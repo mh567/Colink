@@ -337,8 +337,12 @@ Electron 沿用上述登录、会话和聊天接口，一个输入框可同时�
 | `consume` | `{ids,accessToken,agentId,conversationId,locale?}` → `{text,sources:[{name,path}]}`，核对当前登录身份、专家和会话后单次读取 |
 | `remove` | `id` → 移除尚未使用的范围 |
 | `clear` | 无参数 → 撤销当前窗口的全部范围 |
+| `createDocx` | `{ids,instruction,accessToken,agentId,conversationId,locale?}` → `{id,name}` 或取消时返回 `null`。由原生保存对话框指定新建位置 |
+| `openDocx` | `{id,accessToken,agentId,conversationId,locale?}` → 从本机用默认文档编辑器打开本次生成的文件 |
 
-已有会话使用实际 `thread_id`，未发送的草稿使用 `draft:<UUID>`。范围仅保存在原生进程内存，绑定用户、专家和当前会话；发送、移除、换会话、退出账号或窗口离开页面后失效。移除只阻止后续读取，不撤回已经发送的文字。桥不接受任意路径读写或命令执行；符号链接、超限材料和不支持的格式明确报错。Office 文档的原生处理仍由后续专项任务接入，浏览器端不提供该桥。
+已有会话使用实际 `thread_id`，未发送的草稿使用 `draft:<UUID>`。范围仅保存在原生进程内存，绑定用户、专家和当前会话。发送、移除、换会话、退出账号或窗口离开页面后失效。移除范围只停止之后的读取。符号链接、超限材料和不支持的格式明确报错。此桥仅在桌面客户端提供。
+
+`POST /agents/{id}/chat/local-docx` 接收 `{instruction,text,thread_id?}`，返回 `{text}`。任务要求最多 8,000 字符，提取正文及生成结果各最多 60,000 字符。接口校验登录账号、专家和已有会话，沿用本机 DOCX 的内网模型地址校验与无工具调用。转换和保存由客户端执行，不上传原件、路径或 DOCX 成品。任务结果不进聊天历史、知识库或长期记忆。
 
 ### Legacy SSE
 

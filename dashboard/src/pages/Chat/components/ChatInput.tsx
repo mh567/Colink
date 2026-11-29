@@ -967,7 +967,23 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
             busy={localFiles.busy}
             error={localFiles.error}
             onRemove={(id) => void localFiles.remove(id)}
-            onCancel={localFiles.clear}
+            onCancel={localFiles.cancel}
+            docx={localFiles.docx}
+            docxStatus={localFiles.docxStatus}
+            docxDisabled={
+              !text.trim() ||
+              text.trim().length > 8000 ||
+              disabled ||
+              isStreaming ||
+              holdSend ||
+              uploading
+            }
+            onCreateDocx={
+              localFiles.docxAvailable
+                ? () => void localFiles.createDocx(text.trim())
+                : undefined
+            }
+            onOpenDocx={() => void localFiles.openDocx()}
           />
 
           <div className={styles.inputRow} style={{ position: "relative" }}>

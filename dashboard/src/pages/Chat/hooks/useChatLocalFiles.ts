@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { desktopLocalFiles, type LocalFileScope } from "../../../api/desktop";
+import {
+  desktopLocalFiles,
+  type LocalDocxArtifact,
+  type LocalFileScope,
+} from "../../../api/desktop";
 import {
   AUTH_TOKEN_RENEWED_EVENT,
   getAuthToken,
@@ -18,6 +22,12 @@ const ERROR_CODES = [
   "LOCAL_SCOPE_UNSAFE_PATH",
   "LOCAL_SCOPE_READ_FAILED",
   "LOCAL_SCOPE_EMPTY",
+  "LOCAL_DOCX_EXISTS",
+  "LOCAL_DOCX_SAVE_FAILED",
+  "LOCAL_DOCX_OPEN_FAILED",
+  "LOCAL_DOCX_INVALID_FILE",
+  "LOCAL_DOCX_RUNTIME_MISSING",
+  "LOCAL_DOCX_GENERATION_FAILED",
 ] as const;
 
 export function useChatLocalFiles(
@@ -44,6 +54,10 @@ export function useChatLocalFiles(
   const [scopes, setScopes] = useState<LocalFileScope[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [docx, setDocx] = useState<LocalDocxArtifact | null>(null);
+  const [docxStatus, setDocxStatus] = useState<"working" | "cancelled" | null>(
+    null,
+  );
 
   const errorMessage = useCallback(
     (cause: unknown) => {
@@ -64,6 +78,8 @@ export function useChatLocalFiles(
     setScopes([]);
     setBusy(false);
     setError(null);
+    setDocx(null);
+    setDocxStatus(null);
     void native?.clear().catch((cause: unknown) => {
       setError(latestErrorMessage.current(cause));
     });
@@ -212,8 +228,61 @@ export function useChatLocalFiles(
     [native, scopes, scopeKey, identity, errorMessage, clear, t],
   );
 
+  const createDocx = async (instruction: string) => {
+    if (!native?.createDocx || pending.current || !scopes.length) return;
+    const startedAt = revision.current;
+    const requestIdentity = identity();
+    const current = () =>
+      startedAt === revision.current && activeKey.current === scopeKey;
+    pending.current = true;
+    setBusy(true);
+    setError(null);
+    setDocx(null);
+    setDocxStatus("working");
+    try {
+      const result = await native.createDocx({
+        ...requestIdentity,
+        ids: scopes.map(({ id }) => id),
+        instruction,
+      });
+      if (current()) {
+        setDocx(result);
+        setDocxStatus(result ? null : "cancelled");
+      }
+    } catch (cause) {
+      if (current()) {
+        setDocxStatus(null);
+        setError(errorMessage(cause));
+      }
+    } finally {
+      if (current()) {
+        setScopes([]);
+        pending.current = false;
+        setBusy(false);
+      }
+    }
+  };
+
+  const openDocx = async () => {
+    if (!docx || !native?.openDocx || pending.current) return;
+    const startedAt = revision.current;
+    setError(null);
+    try {
+      await native.openDocx({ ...identity(), id: docx.id });
+    } catch (cause) {
+      if (startedAt === revision.current && activeKey.current === scopeKey)
+        setError(errorMessage(cause));
+    }
+  };
+
+  const cancel = () => {
+    clear();
+    if (docxStatus === "working") setDocxStatus("cancelled");
+  };
+
   return {
     available: !!native,
+    docxAvailable: !!native?.createDocx && !!native.openDocx,
     scopes,
     busy,
     error,
@@ -221,5 +290,10 @@ export function useChatLocalFiles(
     remove,
     clear,
     consume,
+    docx,
+    docxStatus,
+    createDocx,
+    openDocx,
+    cancel,
   };
 }

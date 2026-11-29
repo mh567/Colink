@@ -43,6 +43,8 @@ const native = {
   remove: vi.fn(),
   clear: vi.fn(),
   consume: vi.fn(),
+  createDocx: vi.fn(),
+  openDocx: vi.fn(),
 };
 const upload = vi.fn();
 
@@ -111,6 +113,8 @@ beforeEach(() => {
     text: "Delivery is due on Monday.",
     sources: [{ name: scope.name, path: scope.path }],
   });
+  native.createDocx.mockResolvedValue({ id: "docx-1", name: "会议汇总.docx" });
+  native.openDocx.mockResolvedValue(undefined);
   window.colinkDesktop = { localFiles: native };
   upload.mockResolvedValue(
     Response.json({
@@ -168,6 +172,32 @@ beforeEach(() => {
       throw new Error(`Unexpected request: ${url}`);
     }),
   );
+});
+
+it("creates and opens a DOCX from the composer without posting a normal chat turn", async () => {
+  const onSend = vi.fn();
+  render(composer({ onSend }));
+  await selectLocalFile();
+  fireEvent.change(screen.getByRole("textbox"), {
+    target: { value: "Combine the minutes into a report" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Generate DOCX" }));
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Open 会议汇总.docx" }),
+  );
+  expect(native.createDocx).toHaveBeenCalledWith({
+    accessToken: "session-token",
+    agentId: "agent-1",
+    conversationId: "thread-1",
+    locale: "en",
+    ids: ["scope-1"],
+    instruction: "Combine the minutes into a report",
+  });
+  expect(native.openDocx).toHaveBeenCalledWith(
+    expect.objectContaining({ id: "docx-1" }),
+  );
+  expect(screen.queryByText(scope.path)).not.toBeInTheDocument();
+  expect(onSend).not.toHaveBeenCalled();
 });
 
 afterEach(() => {

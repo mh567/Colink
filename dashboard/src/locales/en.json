@@ -7791,10 +7791,18 @@
     "action": "Use on this computer",
     "selectFiles": "Select local files",
     "selectFolder": "Select local folder",
-    "supportedHint": "Read selected TXT, MD or CSV files for this message",
+    "supportedHint": "Read TXT, MD or CSV for this message. DOCX sources can be used to generate a new DOCX.",
     "desktopRequired": "Use the desktop app to read local files",
     "scopeTitle": "Local material for this message",
-    "scopeHint": "Only this message can read the selected TXT, MD and CSV files. Necessary text goes to the enterprise model; originals stay here. Removing a selection cannot retract content already sent to the conversation.",
+    "scopeHint": "Originals stay on this computer. Only the needed text goes to the enterprise model. Removing a selection cannot recall text already sent.",
+    "createDocx": "Generate DOCX",
+    "docxInstruction": "Enter document instructions in the message box (up to 8,000 characters).",
+    "cancelDocx": "Cancel generation",
+    "openDocx": "Open {{name}}",
+    "docxStatus": {
+      "working": "Generating DOCX…",
+      "cancelled": "DOCX generation cancelled."
+    },
     "remove": "Remove {{name}}",
     "cancel": "Cancel local reading",
     "waitForReply": "Wait for the current reply before sending local material.",
@@ -7810,7 +7818,13 @@
       "LOCAL_SCOPE_LIMIT": "The selection exceeds the reading limit. Select fewer files or a smaller folder.",
       "LOCAL_SCOPE_UNSAFE_PATH": "A file moved or is outside the selected scope. Select the files again.",
       "LOCAL_SCOPE_READ_FAILED": "Could not read the local material. Check the files and try again.",
-      "LOCAL_SCOPE_EMPTY": "The selection contains no readable text files."
+      "LOCAL_SCOPE_EMPTY": "The selection contains no readable text files.",
+      "LOCAL_DOCX_EXISTS": "A file already exists at that location. Choose a new file name.",
+      "LOCAL_DOCX_SAVE_FAILED": "Could not save the DOCX. Check the save location.",
+      "LOCAL_DOCX_OPEN_FAILED": "Could not open the DOCX. Check the file and your document editor.",
+      "LOCAL_DOCX_INVALID_FILE": "Could not read the selected DOCX. Check that it is intact and contains text.",
+      "LOCAL_DOCX_RUNTIME_MISSING": "The DOCX runtime is missing. Install the complete desktop application.",
+      "LOCAL_DOCX_GENERATION_FAILED": "Could not generate the DOCX. Check the enterprise model and try again."
     }
   }
 }

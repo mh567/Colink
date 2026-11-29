@@ -13,13 +13,21 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
   CHANNELS,
+  type DocxCreation,
   type ScopeConsumption,
   type ScopeSelection,
+  type ScopeSession,
 } from "../shared/bridge.js";
 import { desktopLocale, desktopUpdateMessage } from "../shared/locales.js";
 import { createDataPaths, type DataPaths } from "./data-paths.js";
 import { readConnection, saveConnection } from "./connection-store.js";
 import { LocalFiles } from "./local-files.js";
+import {
+  docxCodec,
+  docxRuntime,
+  publishDocx,
+  requestDocxText,
+} from "./local-docx.js";
 import {
   buildSidecarEnv,
   ensureWizardPassword,
@@ -67,6 +75,15 @@ const appIcon = join(
     ? "appicon-macos.png"
     : "appicon.png",
 );
+
+function portableRoot(): string {
+  const platform = `${
+    process.platform === "win32" ? "windows" : process.platform
+  }-${process.arch === "x64" ? "amd64" : process.arch}`;
+  return app.isPackaged
+    ? join(process.resourcesPath, "portable")
+    : join(app.getAppPath(), "../portable/release", `Octop-${platform}`);
+}
 
 function sender(event: IpcMainInvokeEvent, setup = false): void {
   if (
@@ -204,12 +221,7 @@ async function connect(value: string | null, persist: boolean): Promise<void> {
       if (!response.ok || body.ok !== true)
         throw new Error("SERVER_UNAVAILABLE");
     } else {
-      const platform = `${
-        process.platform === "win32" ? "windows" : process.platform
-      }-${process.arch === "x64" ? "amd64" : process.arch}`;
-      const portable = app.isPackaged
-        ? join(process.resourcesPath, "portable")
-        : join(app.getAppPath(), "../portable/release", `Octop-${platform}`);
+      const portable = portableRoot();
       const launch = await portableLaunch(portable);
       const port = await reserveRandomPort();
       await ensureWizardPassword(paths.server);
@@ -284,7 +296,12 @@ function registerIPC(): void {
             : ["openFile", "multiSelections", "dontAddToRecent"],
         filters:
           request.kind === "files"
-            ? [{ name: strings.files, extensions: ["txt", "md", "csv"] }]
+            ? [
+                {
+                  name: strings.files,
+                  extensions: ["txt", "md", "csv", "docx"],
+                },
+              ]
             : [],
       });
       return result.canceled ? [] : result.filePaths;
@@ -294,6 +311,49 @@ function registerIPC(): void {
     sender(event);
     return local.consume(request);
   });
+  ipcMain.handle(CHANNELS.createDocx, (event, request: DocxCreation) => {
+    sender(event);
+    const target = server!;
+    const portable = portableRoot();
+    let runtime: Awaited<ReturnType<typeof docxRuntime>> | undefined;
+    const getRuntime = async () => (runtime ??= await docxRuntime(portable));
+    return local.createDocx(
+      request,
+      async () => {
+        const strings = desktopLocale(request.locale);
+        const result = await dialog.showSaveDialog(window!, {
+          title: strings.saveDocx,
+          defaultPath: strings.docxName,
+          filters: [{ name: "DOCX", extensions: ["docx"] }],
+          properties: ["dontAddToRecent"],
+        });
+        return result.canceled ? undefined : result.filePath;
+      },
+      async (source, signal) => {
+        const launch = await getRuntime();
+        const text = await requestDocxText(
+          target,
+          request,
+          source,
+          signal,
+          net.fetch as typeof fetch,
+        );
+        return docxCodec(launch, "write", Buffer.from(text, "utf8"), signal);
+      },
+      (output, document) => publishDocx(runtime!, output, document),
+      async (bytes, signal) =>
+        (await docxCodec(await getRuntime(), "read", bytes, signal)).toString(
+          "utf8",
+        ),
+    );
+  });
+  ipcMain.handle(
+    CHANNELS.openDocx,
+    (event, request: ScopeSession & { id: string }) => {
+      sender(event);
+      return local.openDocx(request, shell.openPath);
+    },
+  );
   ipcMain.handle(CHANNELS.remove, (event, id: string) => {
     sender(event);
     local.remove(id);

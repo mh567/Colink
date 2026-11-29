@@ -12,6 +12,11 @@ export interface LocalFileIdentity {
   locale: "zh" | "en";
 }
 
+export interface LocalDocxArtifact {
+  id: string;
+  name: string;
+}
+
 export interface DesktopLocalFiles {
   select(
     request: LocalFileIdentity & { kind: "files" | "directory" },
@@ -22,6 +27,10 @@ export interface DesktopLocalFiles {
     text: string;
     sources: Array<{ name: string; path: string }>;
   }>;
+  createDocx?(
+    request: LocalFileIdentity & { ids: string[]; instruction: string },
+  ): Promise<LocalDocxArtifact | null>;
+  openDocx?(request: LocalFileIdentity & { id: string }): Promise<void>;
 }
 
 declare global {

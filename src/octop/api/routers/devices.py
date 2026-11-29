@@ -5,13 +5,10 @@ from __future__ import annotations
 import asyncio
 import json
 import secrets
-from collections.abc import Callable, Coroutine
 from dataclasses import asdict
-from typing import Annotated, Any, Literal, Self
+from typing import Annotated, Literal, Self
 
-from fastapi import APIRouter, Depends, Header, Request, Response, WebSocket, WebSocketDisconnect
-from fastapi.exceptions import RequestValidationError
-from fastapi.routing import APIRoute
+from fastapi import APIRouter, Depends, Header, WebSocket, WebSocketDisconnect
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -21,6 +18,7 @@ from pydantic import (
     model_validator,
 )
 
+from octop.api.common.private_body import PrivateBodyRoute
 from octop.api.deps import current_user, get_server, require_admin, resolve_user_from_token
 from octop.infra.control.devices import (
     BROWSER_FORM_JSON_LIMIT,
@@ -230,26 +228,8 @@ class BrowserFormSuggestResult(BaseModel):
     )
 
 
-class _BrowserFormSuggestRoute(APIRoute):
-    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
-        handler = super().get_route_handler()
-
-        async def redact_validation_error(request: Request) -> Response:
-            try:
-                return await handler(request)
-            except RequestValidationError:
-                # FastAPI normally echoes the submitted form values in validation errors.
-                raise RequestValidationError(
-                    [
-                        {
-                            "type": "value_error",
-                            "loc": ["body"],
-                            "msg": "Invalid form suggestion request",
-                        }
-                    ]
-                ) from None
-
-        return redact_validation_error
+class _BrowserFormSuggestRoute(PrivateBodyRoute):
+    validation_message = "Invalid form suggestion request"
 
 
 class PdfAuthorizeBody(BaseModel):

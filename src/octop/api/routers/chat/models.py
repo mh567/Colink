@@ -4,13 +4,25 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 # Decision types understood by langchain's HumanInTheLoopMiddleware.
 _DECISION_TYPES: frozenset[str] = frozenset({"approve", "edit", "reject", "respond"})
 # One decision per interrupted tool call; the model cannot fan out further.
 _MAX_DECISIONS = 16
 _MAX_DECISION_MESSAGE_CHARS = 8000
+
+
+class LocalDocxBody(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    instruction: str = Field(min_length=1, max_length=8000)
+    text: str = Field(min_length=1, max_length=60000, description="Text extracted on the desktop.")
+    thread_id: str | None = Field(default=None, min_length=1, max_length=128)
+
+
+class LocalDocxText(BaseModel):
+    text: str
 
 
 class HitlSessionPolicyBody(BaseModel):
