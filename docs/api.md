@@ -487,7 +487,15 @@ PostgreSQL 模式下，`capability.checks.vector_available` 表示当前应用�
 
 资料撤回清理失败时保留 `withdrawn` 状态，可重试移除，原文预览和下载不再开放。目录撤回期间不允许在其下新建或导入文件，返回 `409 KNOWLEDGE_WITHDRAWAL_IN_PROGRESS`。`POST /knowledge-bases/citation-status` 接收最多 200 条 `{refs: [{kb_id, doc_id}]}` 引用，返回 `{withdrawn: [{kb_id, doc_id}]}`；已撤回、已删除或当前用户不可读的来源均列入结果，不返回文档内容。
 
-本轮真实内网聊天、流式、工具调用、embedding 维度/配额与 PostgreSQL/pgvector 服务联测留待最终验收。受控测试不代表这些项目已通过；测试配置、启用状态及最近结果均持久化在原有数据库，不新增推理或向量服务。
+### T03 模型联测
+
+2026-11-29，使用 `6a2ca0c3` 在麒麟 V10 SP1 ARM64 虚拟机上联测。经确认，本轮使用公网测试网关验证功能可行性。
+
+- 聊天与 embedding 配置分开保存，服务重启后仍保留。管理员和员工可访问的配置响应均未返回统一凭据。
+- `deepseek-flash` 在管理员入口通过普通聊天和工具调用测试，员工经普通对话入口收到真实流式回复。
+- 直接调用网关的 `bge-m3` 得到两条 1024 维向量，无效模型返回 `404`。使用同一网关进行私人检索时，Colink 拦截了公网地址、提示检索失败，未向网关发送查询。
+
+正式内网连通性、断公网运行、实际配额和 PostgreSQL/pgvector 实际服务未在本轮验证。
 
 ## Models
 
