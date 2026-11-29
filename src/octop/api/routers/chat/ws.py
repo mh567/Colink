@@ -24,11 +24,12 @@ from octop.api.routers.chat.turn import (
 from octop.api.routers.chat.ws_connection import dashboard_socket
 from octop.infra.agents.teams.team_manager import subscribe_with_member_catchup
 from octop.infra.bridge.ids import parse_bridge_agent_id
-from octop.infra.errors import OctopError
+from octop.infra.errors import ErrorCode, OctopError
 from octop.infra.gateway.steer import SteerAdmitOk, SteerAdmitReject, SteerCoordinator
 from octop.infra.gateway.steer.types import preview_text
 from octop.infra.gateway.ws import WS_CHANNEL_ID
 from octop.infra.gateway.ws.ws_hub import SendFn
+from octop.infra.utils.locale import resolve_locale, resolve_request_locale
 
 logger = logging.getLogger(__name__)
 
@@ -88,8 +89,6 @@ async def _local_chat_ws(
     try:
         assert_agent_access(server, agent_id, user)
     except OctopError as exc:
-        from octop.infra.errors import ErrorCode  # noqa: PLC0415
-
         code = 4003 if exc.code == ErrorCode.FORBIDDEN else 4404
         await websocket.close(code=code, reason=str(exc.code.value))
         return
@@ -302,6 +301,13 @@ async def _bridge_chat_ws(
     host_turn_task: asyncio.Task[None] | None = None
     host_turn_ended = False
     last_thread_id = ""
+    locale = resolve_locale(user_locale=user.locale, explicit=resolve_request_locale(websocket))
+
+    async def send_bridge_error(exc: OctopError) -> None:
+        message = (
+            exc.localized_message(locale) if exc.code is ErrorCode.BRIDGE_NOT_FOUND else str(exc)
+        )
+        await send_frame({"type": "error", "code": exc.code.value, "message": message})
 
     async def stop_listen() -> None:
         nonlocal listen_task
@@ -332,6 +338,11 @@ async def _bridge_chat_ws(
                 )
             except asyncio.CancelledError:
                 raise
+            except OctopError as exc:
+                if exc.code is ErrorCode.BRIDGE_NOT_FOUND:
+                    await send_bridge_error(exc)
+                else:
+                    logger.exception("bridge chat listen failed")
             except Exception:
                 logger.exception("bridge chat listen failed")
 
@@ -382,7 +393,7 @@ async def _bridge_chat_ws(
         except asyncio.CancelledError:
             raise
         except OctopError as exc:
-            await send_frame({"type": "error", "message": str(exc)})
+            await send_bridge_error(exc)
             await send_frame({"type": "done"})
         except Exception:
             logger.exception("bridge chat relay failed")

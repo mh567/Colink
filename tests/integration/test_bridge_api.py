@@ -22,8 +22,14 @@ from tests.support.http import ws_connect, ws_token
 
 
 @pytest.fixture
+def bridge_chat_wire() -> tuple[asyncio.Queue[dict[str, Any]], asyncio.Queue[dict[str, Any]]]:
+    return asyncio.Queue(), asyncio.Queue()
+
+
+@pytest.fixture
 async def employee_bridge(
     env: Any,
+    bridge_chat_wire: tuple[asyncio.Queue[dict[str, Any]], asyncio.Queue[dict[str, Any]]],
 ) -> AsyncIterator[tuple[httpx.AsyncClient, dict[str, str], dict[str, str], str, str]]:
     client, server, admin = env
     employee = await create_user(client, admin, username="bridge_employee", permissions=["bridge"])
@@ -42,6 +48,7 @@ async def employee_bridge(
     )
     connection_id = row.connection_id
     manager = server.app_runtime.bridge_manager
+    peer_requests, peer_frames = bridge_chat_wire
 
     async def peer_tunnel(request: dict[str, Any]) -> dict[str, Any]:
         path = request["path"]
@@ -73,6 +80,21 @@ async def employee_bridge(
     async def hub_browser(message: dict[str, Any]) -> None:
         await manager._handle_inbound_browser(connection_id, message)
 
+    async def peer_turn(message: dict[str, Any]) -> None:
+        await peer_requests.put(message)
+        if message["type"] in {"turn.start", "turn.listen"}:
+            for _ in range(2):
+                await peer.send_json(
+                    {
+                        "type": "turn.chunk",
+                        "request_id": message["request_id"],
+                        "frame": await peer_frames.get(),
+                    }
+                )
+
+    async def hub_turn(message: dict[str, Any]) -> None:
+        await manager._handle_inbound_turn(connection_id, message)
+
     async def to_peer(raw: str) -> None:
         await peer.handle_message(raw)
 
@@ -80,10 +102,14 @@ async def employee_bridge(
         connection_id=connection_id,
         send_text=lambda raw: hub.handle_message(raw),
         on_tunnel_request=peer_tunnel,
+        on_turn_frame=peer_turn,
         on_browser_frame=peer_browser,
     )
     hub = BridgeSession(
-        connection_id=connection_id, send_text=to_peer, on_browser_frame=hub_browser
+        connection_id=connection_id,
+        send_text=to_peer,
+        on_turn_frame=hub_turn,
+        on_browser_frame=hub_browser,
     )
     await manager._register_session(connection_id, hub)
     try:
@@ -257,6 +283,48 @@ async def test_withdrawing_browser_share_stops_live_viewer(employee_bridge, env:
         with pytest.raises(WebSocketDisconnect) as closed:
             await ws.receive_json(timeout=1)
         assert closed.value.code == 4003
+
+
+@pytest.mark.parametrize(
+    ("request_frame", "peer_type"),
+    [
+        ({"type": "user_turn", "text": "hello", "thread_id": "room"}, "turn.start"),
+        ({"type": "subscribe", "thread_id": "room"}, "turn.listen"),
+    ],
+    ids=["reply", "subscription"],
+)
+async def test_withdrawing_bridge_share_ends_chat_relay(
+    employee_bridge, bridge_chat_wire, env: Any, request_frame: dict[str, Any], peer_type: str
+) -> None:
+    client, admin, owner, connection_id, group_id = employee_bridge
+    _, server, _ = env
+    admin_id = await resolve_user_id(client, admin, "admin")
+    server.services.repos.user_group_member_repo.add(group_id, admin_id)
+    base = f"/api/bridge/connections/{connection_id}"
+    response = await client.patch(
+        base, headers=owner, json={"visibility": "groups", "group_ids": [group_id]}
+    )
+    assert response.status_code == 200, response.text
+
+    requests, frames = bridge_chat_wire
+    path = f"/api/agents/bridge:{connection_id}:test-agent/chat/ws?token={ws_token(admin)}"
+    async with ws_connect(client._octop_app, path) as ws:
+        await ws.send_json(request_frame)
+        request = await asyncio.wait_for(requests.get(), timeout=2)
+        assert request["type"] == peer_type
+        await frames.put({"type": "token", "content": "while shared"})
+        assert (await ws.receive_json())["content"] == "while shared"
+
+        response = await client.patch(base, headers=owner, json={"visibility": "owner"})
+        assert response.status_code == 200, response.text
+        await frames.put({"type": "token", "content": "after withdrawal"})
+
+        blocked = await ws.receive_json(timeout=2)
+        assert (blocked["type"], blocked["code"]) == ("error", "BRIDGE_NOT_FOUND")
+        assert await asyncio.wait_for(requests.get(), timeout=2) == {
+            "type": "turn.unlisten",
+            "request_id": request["request_id"],
+        }
 
 
 async def test_bridge_list_empty(env: Any) -> None:

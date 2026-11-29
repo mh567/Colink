@@ -2149,7 +2149,8 @@ class BridgeManager:
         """Send turn.start to peer and forward turn.chunk frames to ``on_frame``."""
         import uuid
 
-        self.get_usable(connection_id, owner_user_id)
+        row = self.get_usable(connection_id, owner_user_id)
+        shared_viewer = row.owner_user_id != owner_user_id
         sess = await self._require_live_session(connection_id)
         request_id = uuid.uuid4().hex
         queue = await self.open_turn_waiter(request_id)
@@ -2172,6 +2173,8 @@ class BridgeManager:
                     if saw_turn_ended:
                         continue
                     raise
+                if shared_viewer:
+                    await asyncio.to_thread(self.get_usable, connection_id, owner_user_id)
                 msg_type = str(msg.get("type") or "")
                 if msg_type == "turn.chunk":
                     frame = msg.get("frame")
@@ -2200,7 +2203,7 @@ class BridgeManager:
                     if not saw_turn_ended:
                         await on_frame({"type": "turn.ended"})
                     return
-        except asyncio.CancelledError:
+        except (asyncio.CancelledError, OctopError):
             if not sess.closed:
                 with suppress(Exception):
                     await sess.send_json({"type": "turn.unlisten", "request_id": request_id})
@@ -2226,7 +2229,8 @@ class BridgeManager:
         tid = (thread_id or "").strip()
         if not tid:
             return
-        self.get_usable(connection_id, owner_user_id)
+        row = self.get_usable(connection_id, owner_user_id)
+        shared_viewer = row.owner_user_id != owner_user_id
         sess = await self._require_live_session(connection_id)
         request_id = uuid.uuid4().hex
         queue = await self.open_turn_waiter(request_id)
@@ -2244,6 +2248,8 @@ class BridgeManager:
                     msg = await sess.next_queue_item(queue, timeout=600.0)
                 except TimeoutError:
                     continue
+                if shared_viewer:
+                    await asyncio.to_thread(self.get_usable, connection_id, owner_user_id)
                 msg_type = str(msg.get("type") or "")
                 if msg_type == "turn.chunk":
                     frame = msg.get("frame")
@@ -2265,7 +2271,7 @@ class BridgeManager:
                     return
                 elif msg_type == "turn.end":
                     return
-        except asyncio.CancelledError:
+        except (asyncio.CancelledError, OctopError):
             if not sess.closed:
                 with suppress(Exception):
                     await sess.send_json({"type": "turn.unlisten", "request_id": request_id})

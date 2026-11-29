@@ -836,7 +836,7 @@ endpoint (public, mounted directly in `api/app.py`).
 
 聊天附件响应中的 `access_url` 指向现有工作区下载或媒体预览接口（`/agents/{aid}/workspace/download?path=...`、`/agents/{aid}/media/preview?source=...&mime_type=...`），由登录身份校验所有权，不提供独立的 `/files/*` 附件接口。
 
-Bridge 连接仅供所有者和获明确分组授权的成员使用。获授权的其他成员可查看已共享资源与浏览器状态。共享权限撤回后，服务端会在发送下一条浏览器状态前校验权限并关闭连接。只有连接所有者可接收画面、移交或操作浏览器。
+Bridge 连接仅供所有者和获明确分组授权的成员使用。获授权的其他成员可使用共享对话和查看浏览器状态。共享权限撤回后，浏览器连接在发送下一条状态前关闭。已打开的对话在转发下一条消息前停止中继，并收到 `BRIDGE_NOT_FOUND`。只有连接所有者可接收画面、移交或操作浏览器。
 
 ## Updates, ollama, i18n, plugins, slash, preferences
 
