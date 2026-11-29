@@ -2146,7 +2146,7 @@
   },
   "backup": {
     "storedTitle": "备份文件",
-    "storedDesc": "系统备份保存在以下目录，可下载或一键恢复。",
+    "storedDesc": "系统备份保存在以下目录。需要复制归档时，请在服务端操作。",
     "createButton": "新建备份",
     "createModalTitle": "选择备份内容",
     "createModalDesc": "数据库基础数据始终备份，其他内容可按需选择。",
@@ -6175,7 +6175,7 @@
     "roleAdminHint": "管理系统设置、用户与权限",
     "roleUserHint": "使用自有专家与工作区，无管理后台权限",
     "roleLegendTitle": "账号类型",
-    "roleLegend": "管理员可管理系统设置、用户与权限。私有内容仅本人可见，共享内容按授权范围开放。自定义角色在账号类型列显示模板名称。",
+    "roleLegend": "管理员可管理系统设置、用户与权限。所有账号访问私人专家和会话均须符合相同的授权规则。自定义角色在账号类型列显示模板名称。",
     "formUsername": "用户名",
     "formPassword": "密码",
     "formPasswordConfirm": "确认密码",

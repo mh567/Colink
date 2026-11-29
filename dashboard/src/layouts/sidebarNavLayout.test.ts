@@ -7,6 +7,7 @@ import {
   editorFromCatalog,
   layoutFromEditor,
   placeItem,
+  preservedPlacements,
   sectionsFromLayout,
   visibleEditorGroups,
 } from "./sidebarNavLayout";
@@ -33,19 +34,41 @@ function catalog() {
 }
 
 describe("sidebarNavLayout", () => {
-  it("shows the Wails devices entry in older layouts while respecting explicit hiding", () => {
-    const sections = buildNavSections(limitedUser, { legacyDevices: true });
+  it("shows the Wails entries by default after saving in the new shell", () => {
+    const newShell = buildNavSections(limitedUser);
+    const wails = buildNavSections(limitedUser, { legacyDevices: true });
+    const layout = layoutFromEditor(editorFromCatalog(newShell, null));
+    expect(editorFromCatalog(wails, layout).ungrouped).toEqual([
+      "chat",
+      "local-tasks",
+      "files",
+      "devices",
+    ]);
+  });
+
+  it("respects hidden Wails entries after saving in the new shell", () => {
+    const newShell = buildNavSections(limitedUser);
+    const wails = buildNavSections(limitedUser, { legacyDevices: true });
+    const previous = {
+      groups: [],
+      items: [
+        { key: "chat" },
+        { key: "local-tasks", hidden: true },
+        { key: "files", hidden: true },
+        { key: "devices", hidden: true },
+      ],
+    };
+    const layout = layoutFromEditor(
+      editorFromCatalog(newShell, previous),
+      preservedPlacements(previous, newShell),
+    );
+    expect(editorFromCatalog(wails, layout).hidden).toEqual([
+      "local-tasks",
+      "files",
+      "devices",
+    ]);
     expect(
-      sectionsFromLayout(sections, {
-        groups: [],
-        items: [{ key: "chat" }],
-      }).flatMap((section) => section.items.map((item) => item.key)),
-    ).toEqual(["chat", "devices"]);
-    expect(
-      sectionsFromLayout(sections, {
-        groups: [],
-        items: [{ key: "chat" }, { key: "devices", hidden: true }],
-      }).flatMap((section) => section.items.map((item) => item.key)),
+      sectionsFromLayout(wails, layout)[0]?.items.map(({ key }) => key),
     ).toEqual(["chat"]);
   });
 
@@ -93,6 +116,8 @@ describe("sidebarNavLayout", () => {
     ]);
     expect(applied[0]?.items.map((item) => item.key)).toEqual([
       "chat",
+      "local-tasks",
+      "files",
       "devices",
     ]);
     expect(applied[1]?.title).toBe("配置");
@@ -102,12 +127,11 @@ describe("sidebarNavLayout", () => {
     expect(applied[2]?.groupKey).toBe("nav.control");
   });
 
-  it("sends keys missing from a saved layout to hidden", () => {
+  it("keeps ordinary entries missing from a saved layout hidden", () => {
     const editor = editorFromCatalog(catalog(), {
       groups: [{ id: "settings" }],
       items: [{ key: "chat" }],
     });
-    expect(editor.ungrouped).toEqual(["chat", "devices"]);
     expect(editor.hidden).toContain("experts");
     expect(editor.hidden).toContain("personalization");
     expect(

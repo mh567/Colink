@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useEffect } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
@@ -29,8 +29,12 @@ vi.mock("../hooks/useServerCapabilities", () => ({
 }));
 
 function LocationProbe() {
-  const { pathname } = useLocation();
-  return <div data-testid="path">{pathname}</div>;
+  const { pathname, state } = useLocation();
+  return (
+    <div data-testid="path" data-state={JSON.stringify(state)}>
+      {pathname}
+    </div>
+  );
 }
 
 const employee: OctopUser = {
@@ -65,6 +69,7 @@ function toggleButton() {
 }
 
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
@@ -76,7 +81,7 @@ describe("classic chat rail toggle", () => {
     hook.unmount();
   });
 
-  it("keeps the devices entry for Wails users with an older layout", async () => {
+  it("keeps the Wails entries when the saved layout omits them", async () => {
     vi.stubGlobal("_wails", { invoke: vi.fn() });
     const prefs = vi.spyOn(preferencesApi, "get").mockResolvedValueOnce({
       locale: "zh",
@@ -85,17 +90,22 @@ describe("classic chat rail toggle", () => {
       model_reasoning: {},
       sidebar_nav: { groups: [], items: [{ key: "chat" }] },
     });
-    renderSidebar("/chat", employee);
-    await waitFor(() => expect(prefs).toHaveBeenCalled());
+    await act(async () => {
+      renderSidebar("/chat", employee);
+    });
+    expect(prefs).toHaveBeenCalled();
+    expect(
+      screen.getByRole("button", { name: "nav.localTasks" }),
+    ).toBeVisible();
+    expect(screen.getByRole("button", { name: "nav.files" })).toBeVisible();
     await userEvent
       .setup()
       .click(screen.getByRole("button", { name: "nav.devices" }));
     expect(screen.getByTestId("path")).toHaveTextContent("/devices");
-    prefs.mockRestore();
   });
 
-  it("starts a conversation without showing legacy device workflows", async () => {
-    renderSidebar("/experts", employee);
+  it("requests a blank conversation from an existing conversation without showing legacy device workflows", async () => {
+    renderSidebar("/chat/agent-a/thr_previous", employee);
 
     for (const name of ["nav.devices", "nav.localTasks", "nav.files"]) {
       expect(screen.queryByRole("button", { name })).not.toBeInTheDocument();
@@ -103,7 +113,11 @@ describe("classic chat rail toggle", () => {
     await userEvent
       .setup()
       .click(screen.getByRole("button", { name: "chatWelcome.newChat" }));
-    expect(screen.getByTestId("path")).toHaveTextContent("/chat");
+    expect(screen.getByTestId("path")).toHaveTextContent(/^\/chat$/);
+    expect(screen.getByTestId("path")).toHaveAttribute(
+      "data-state",
+      JSON.stringify({ newChat: true }),
+    );
   });
 
   it("stays beside Chat and collapses an open history rail", async () => {

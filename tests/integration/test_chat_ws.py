@@ -10,18 +10,20 @@ from unittest.mock import MagicMock
 
 import httpx
 import pytest
-from starlette.websockets import WebSocketDisconnect
+from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from tests.support.app import octop_client
 from tests.support.auth import (
+    TEST_PASSWORD,
     auth_header,
     bootstrap_admin,
     create_agent,
     ensure_users,
+    resolve_user_id,
     seed_openai_provider,
 )
 from tests.support.fakes import FakeHarnessAgent
-from tests.support.http import chat_ws_path, ws_connect
+from tests.support.http import chat_ws_path, ws_connect, ws_token
 
 
 def _chat_ws(c: httpx.AsyncClient, aid: str, auth: dict[str, str]) -> Any:
@@ -43,6 +45,162 @@ async def env(tmp_octop_home: Path) -> AsyncIterator[Any]:
         users = await ensure_users(c, admin_auth, "alice", "bob")
         aid = await create_agent(c, users["alice"])
         yield c, srv, fake, users["alice"], users["bob"], aid
+
+
+@pytest.mark.parametrize(
+    "action",
+    [
+        "reset-password",
+        "disable",
+        "delete",
+        "batch-disable",
+        "batch-delete",
+        "change-password",
+        "reset-mfa",
+    ],
+)
+async def test_account_revocation_closes_dashboard_sockets(
+    env: Any, monkeypatch: pytest.MonkeyPatch, action: str
+) -> None:
+    c, srv, _fake, alice_auth, bob_auth, aid = env
+    admin_auth = await auth_header(c)
+    user_id = await resolve_user_id(c, admin_auth, "alice")
+    bridge = srv.app_runtime.bridge_manager
+    monkeypatch.setattr(bridge, "get_usable", lambda *_: None)
+    monkeypatch.setattr(bridge, "require_session", lambda *_: None)
+    listen_started, listen_stopped = asyncio.Event(), asyncio.Event()
+
+    async def relay_user_listen(**_: Any) -> None:
+        listen_started.set()
+        try:
+            await asyncio.Future()
+        finally:
+            listen_stopped.set()
+
+    monkeypatch.setattr(bridge, "relay_user_listen", relay_user_listen)
+    app = c._octop_app
+    create = await c.post(f"/api/agents/{aid}/threads", headers=alice_auth)
+    create.raise_for_status()
+    thread_id = create.json()["thread_id"]
+    hub = srv.app_runtime.gateway.ws_hub
+    async with (
+        _chat_ws(c, aid, alice_auth) as chat,
+        _chat_ws(c, "bridge:test-connection:remote-agent", alice_auth) as remote_chat,
+        ws_connect(app, f"/api/notifications/ws?token={ws_token(alice_auth)}") as notifications,
+        ws_connect(app, f"/api/notifications/ws?token={ws_token(bob_auth)}") as other_user,
+    ):
+        await chat.send_json({"type": "subscribe", "thread_id": thread_id})
+        assert (await chat.receive_json())["type"] == "turn_status"
+        assert (await chat.receive_json())["type"] == "steer.queue_snapshot"
+        await remote_chat.send_json({"type": "subscribe", "thread_id": "remote-thread"})
+        await asyncio.wait_for(listen_started.wait(), timeout=2)
+        await notifications.send_json({"type": "ping"})
+        assert await notifications.receive_json() == {"type": "pong"}
+
+        path = f"/api/users/{user_id}"
+        if action == "reset-password":
+            response = await c.post(
+                f"{path}/reset-password", headers=admin_auth, json={"new_password": "ResetPass34"}
+            )
+        elif action == "disable":
+            response = await c.patch(path, headers=admin_auth, json={"disabled": True})
+        elif action == "delete":
+            response = await c.delete(path, headers=admin_auth)
+        elif action == "reset-mfa":
+            response = await c.delete(f"{path}/mfa", headers=admin_auth)
+        elif action == "change-password":
+            response = await c.post(
+                "/api/auth/change-password",
+                headers=alice_auth,
+                json={"old_password": TEST_PASSWORD, "new_password": "ResetPass34"},
+            )
+        else:
+            response = await c.post(
+                "/api/users/batch",
+                headers=admin_auth,
+                json={"user_ids": [user_id], "action": action.removeprefix("batch-")},
+            )
+            assert response.json()["succeeded"] == 1
+        response.raise_for_status()
+
+        await hub.push_to_thread(thread_id, {"type": "token", "content": "after revocation"})
+        await hub.push_to_user(user_id, {"type": "dashboard_push", "text": "after revocation"})
+        for conn in (chat, remote_chat, notifications):
+            with pytest.raises(WebSocketDisconnect) as closed:
+                await conn.receive_json(timeout=1)
+            assert closed.value.code == 4001
+        assert listen_stopped.is_set()
+        assert not hub.has_subscribers(thread_id)
+
+        await other_user.send_json({"type": "ping"})
+        assert await other_user.receive_json() == {"type": "pong"}
+        assert hub.connection_count == 1
+    assert hub.connection_count == 0
+
+
+async def test_account_revocation_closes_dashboard_socket_during_accept(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    c, _srv, _fake, alice_auth, _bob_auth, aid = env
+    admin_auth = await auth_header(c)
+    user_id = await resolve_user_id(c, admin_auth, "alice")
+    accept = WebSocket.accept
+    finish_accept = asyncio.Event()
+
+    async def paused_accept(websocket: WebSocket) -> None:
+        await accept(websocket)
+        await finish_accept.wait()
+
+    monkeypatch.setattr(WebSocket, "accept", paused_accept)
+    async with _chat_ws(c, aid, alice_auth) as socket:
+        response = await c.post(
+            f"/api/users/{user_id}/reset-password",
+            headers=admin_auth,
+            json={"new_password": "ResetPass34"},
+        )
+        assert response.status_code == 204
+        finish_accept.set()
+        await socket.send_json({"type": "ping"})
+        with pytest.raises(WebSocketDisconnect) as closed:
+            await socket.receive_json(timeout=1)
+        assert closed.value.code == 4001
+
+
+async def test_account_revocation_stops_blocked_dashboard_send(env: Any) -> None:
+    c, srv, _fake, alice_auth, _bob_auth, _aid = env
+    admin_auth = await auth_header(c)
+    user_id = await resolve_user_id(c, admin_auth, "alice")
+    write_started, release_write = asyncio.Event(), asyncio.Event()
+    delivered = False
+
+    async def pause_send(app_scope: Any, receive: Any, send: Any) -> None:
+        async def blocked_send(frame: dict[str, Any]) -> None:
+            nonlocal delivered
+            if frame["type"] == "websocket.send":
+                write_started.set()
+                await release_write.wait()
+                delivered = True
+            await send(frame)
+
+        await c._octop_app(app_scope, receive, blocked_send)
+
+    async with ws_connect(pause_send, f"/api/notifications/ws?token={ws_token(alice_auth)}") as ws:
+        push = asyncio.create_task(
+            srv.app_runtime.gateway.ws_hub.push_to_user(user_id, {"type": "dashboard_push"})
+        )
+        try:
+            await asyncio.wait_for(write_started.wait(), timeout=2)
+            response = await c.patch(
+                f"/api/users/{user_id}", headers=admin_auth, json={"disabled": True}
+            )
+            assert response.status_code == 200
+            with pytest.raises(WebSocketDisconnect) as closed:
+                await ws.receive_json(timeout=1)
+            assert closed.value.code == 4001
+        finally:
+            release_write.set()
+            await push
+        assert not delivered
 
 
 async def _turn_then_rebind(

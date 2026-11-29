@@ -134,6 +134,25 @@ async def test_read_missing_file_404(env: Any) -> None:
     assert r.status_code == 404
 
 
+@pytest.mark.parametrize(
+    ("route", "parameter"),
+    [("workspace/file", "path"), ("workspace/download", "path"), ("media/preview", "source")],
+)
+async def test_file_routes_keep_service_data_outside_workspace_permissions(
+    env: Any, route: str, parameter: str
+) -> None:
+    c, srv, auth, aid = env
+    # Only the namespace matters; the fixture does not store sensitive content.
+    path = srv.paths.root / "service-test" / "example.png"
+    response = await c.get(
+        f"/api/agents/{aid}/{route}",
+        params={parameter: path.as_posix()},
+        headers=auth,
+    )
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "FORBIDDEN"
+
+
 # --- upload + download ------------------------------------------------------
 
 

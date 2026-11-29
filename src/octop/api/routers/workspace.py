@@ -14,6 +14,7 @@ from pydantic import BaseModel
 from octop.api.common.agent_workspace import resolve_agent_workspace_dir
 from octop.api.common.content_disposition import content_disposition
 from octop.api.common.workspace import (
+    assert_workspace_io_paths,
     coerce_read_content,
     file_info_to_dict,
     reanchor_entry_path,
@@ -28,6 +29,7 @@ from octop.infra.backup.workspace_archive import export_workspace_zip, import_wo
 from octop.infra.errors import ErrorCode, OctopError
 from octop.infra.gateway.media.backend_files import (
     backend_workspace_path,
+    extract_workspace_rel,
     is_allowed_host_download_abs_path,
     is_host_absolute_path,
     resolve_preview_payload,
@@ -133,6 +135,7 @@ async def list_tree(
         agent_id, user=user, as_user=as_user, server=server, owner_only=True
     )
     io_path = _workspace_io_path(path, from_workspace=from_workspace)
+    await assert_workspace_io_paths(ws, io_path, server=server, agent_id=agent_id)
     result = await ws.als(io_path)
     if result is None:
         raise OctopError(ErrorCode.NOT_FOUND, f"cannot list {path!r}")
@@ -173,7 +176,9 @@ async def read_file(
 ) -> dict[str, Any]:
     """Read a UTF-8 text file."""
     ws = await require_agent_workspace(agent_id, user=user, as_user=as_user, server=server)
-    content = await ws.aread_text(_workspace_io_path(path, from_workspace=from_workspace))
+    io_path = _workspace_io_path(path, from_workspace=from_workspace)
+    await assert_workspace_io_paths(ws, io_path, server=server, agent_id=agent_id)
+    content = await ws.aread_text(io_path)
     if content is None:
         raise OctopError(ErrorCode.NOT_FOUND, f"cannot read {path!r}")
     return {"path": path, "content": coerce_read_content(content)}
@@ -193,6 +198,8 @@ async def write_file(
     ws = await require_running_workspace(
         agent_id, user=user, as_user=as_user, server=server, owner_only=True
     )
+    io_path = _workspace_io_path(path, from_workspace=from_workspace)
+    await assert_workspace_io_paths(ws, io_path, server=server, agent_id=agent_id)
     converter = get_doc_converter(path)
     if converter is not None:
         # Editable-document paths are always stored as the binary document
@@ -209,7 +216,7 @@ async def write_file(
     else:
         data = body.content.encode("utf-8")
     try:
-        await ws.aupload_bytes(_workspace_io_path(path, from_workspace=from_workspace), data)
+        await ws.aupload_bytes(io_path, data)
     except Exception as exc:
         raise OctopError(ErrorCode.NOT_FOUND, f"cannot write {path!r}: {exc}") from exc
     return {"path": path, "size": len(data)}
@@ -242,6 +249,7 @@ async def mkdir_workspace_dir(
     ws = await require_running_workspace(
         agent_id, user=user, as_user=as_user, server=server, owner_only=True
     )
+    await assert_workspace_io_paths(ws, rel, server=server, agent_id=agent_id)
     try:
         await ws.amkdir(rel)
     except Exception as exc:
@@ -272,6 +280,7 @@ async def delete_workspace_file(
     ws = await require_running_workspace(
         agent_id, user=user, as_user=as_user, server=server, owner_only=True
     )
+    await assert_workspace_io_paths(ws, rel, server=server, agent_id=agent_id, recursive=True)
     try:
         await ws.adelete(rel)
     except Exception as exc:
@@ -302,6 +311,7 @@ async def move_workspace_file(
     ws = await require_running_workspace(
         agent_id, user=user, as_user=as_user, server=server, owner_only=True
     )
+    await assert_workspace_io_paths(ws, src, dest, server=server, agent_id=agent_id, recursive=True)
     try:
         await ws.amove(src, dest)
     except Exception as exc:
@@ -325,12 +335,11 @@ async def upload_file(
         agent_id, user=user, as_user=as_user, server=server, owner_only=True
     )
     target = path or f"/{file.filename or 'upload.bin'}"
+    io_path = _workspace_io_path(target, from_workspace=from_workspace)
+    await assert_workspace_io_paths(ws, io_path, server=server, agent_id=agent_id)
     data = await file.read()
     try:
-        await ws.aupload_bytes(
-            _workspace_io_path(target, from_workspace=from_workspace),
-            data,
-        )
+        await ws.aupload_bytes(io_path, data)
     except Exception as exc:
         raise OctopError(ErrorCode.NOT_FOUND, f"cannot upload to {target!r}: {exc}") from exc
     return {"path": target, "size": len(data)}
@@ -349,11 +358,12 @@ async def download_file(
 
     See ``from_workspace``: workspace UI uses true; chat/tool downloads use false.
     ``file://`` and other host-absolute paths are allowed for agent/OS tool
-    outputs (Desktop, ``~/.octop/agents/…``, workspace tree) but denied for
-    sensitive system roots (``/etc``, ``.harness-browser``, ``.octop-browser``, Windows system dirs).
+    outputs outside protected server data and system directories. This
+    expert's own managed workspace is allowed.
     """
     ws = await require_agent_workspace(agent_id, user=user, as_user=as_user, server=server)
     io_path = _workspace_io_path(path, from_workspace=from_workspace)
+    await assert_workspace_io_paths(ws, io_path, server=server, agent_id=agent_id)
     if is_host_absolute_path(io_path) and not is_allowed_host_download_abs_path(
         io_path,
         workspace=ws.workspace_dir,
@@ -388,6 +398,7 @@ async def read_doc(
     converter = _ensure_editable_doc(path)
     ws = await require_agent_workspace(agent_id, user=user, as_user=as_user, server=server)
     io_path = _workspace_io_path(path, from_workspace=from_workspace)
+    await assert_workspace_io_paths(ws, io_path, server=server, agent_id=agent_id)
     try:
         blob = await ws.adownload_bytes(io_path)
     except PermissionError as exc:
@@ -419,6 +430,7 @@ async def write_doc(
     rel = _assert_workspace_mutable(path)
     converter = _ensure_editable_doc(path)
     ws = await require_running_workspace(agent_id, user=user, as_user=as_user, server=server)
+    await assert_workspace_io_paths(ws, rel, server=server, agent_id=agent_id)
     try:
         data = converter.from_markdown(body.content)
     except Exception as exc:
@@ -450,6 +462,12 @@ async def preview_media(
     path_agent = _agent_id_from_media_source(source)
     effective_agent = path_agent or agent_id
     ws = await require_running_workspace(effective_agent, user=user, as_user=as_user, server=server)
+    io_path = backend_workspace_path(source)
+    if io_path is None:
+        raise OctopError(ErrorCode.NOT_FOUND, "preview not available for this source")
+    rel = extract_workspace_rel(source)
+    paths = (io_path, rel) if rel else (io_path,)
+    await assert_workspace_io_paths(ws, *paths, server=server, agent_id=effective_agent)
     payload = await resolve_preview_payload(
         source=source,
         workspace=ws,
@@ -495,6 +513,7 @@ async def mention_index(
     ws = await require_running_workspace(
         agent_id, user=user, as_user=as_user, server=server, owner_only=True
     )
+    await assert_workspace_io_paths(ws, ".", server=server, agent_id=agent_id, recursive=True)
     paths, truncated = await collect_mention_paths(ws)
     return MentionIndexBody(paths=paths, truncated=truncated)
 
@@ -513,6 +532,7 @@ async def glob_files(
         agent_id, user=user, as_user=as_user, server=server, owner_only=True
     )
     root = _workspace_io_path(path, from_workspace=from_workspace)
+    await assert_workspace_io_paths(ws, root, server=server, agent_id=agent_id, recursive=True)
     if pattern in ("**/*.md", "*.md") and root == ".":
         ls_result = await ws.als(".")
         if ls_result is None:
@@ -547,10 +567,15 @@ async def grep_files(
     ws = await require_running_workspace(
         agent_id, user=user, as_user=as_user, server=server, owner_only=True
     )
-    result = await ws.agrep(pattern, _workspace_io_path(path, from_workspace=from_workspace))
+    io_path = _workspace_io_path(path, from_workspace=from_workspace)
+    await assert_workspace_io_paths(ws, io_path, server=server, agent_id=agent_id, recursive=True)
+    result = await ws.agrep(pattern, io_path)
     if result is None:
         raise OctopError(ErrorCode.NOT_FOUND, "grep failed")
     matches = getattr(result, "matches", None) or []
+    matched_paths = tuple(dict.fromkeys(str(match["path"]) for match in matches))
+    if matched_paths:
+        await assert_workspace_io_paths(ws, *matched_paths, server=server, agent_id=agent_id)
     return [dict(m) for m in matches]
 
 
@@ -572,6 +597,7 @@ async def export_workspace_archive(
     ws = await require_running_workspace(
         agent_id, user=user, as_user=as_user, server=server, owner_only=True
     )
+    await assert_workspace_io_paths(ws, ".", server=server, agent_id=agent_id, recursive=True)
     data = await export_workspace_zip(ws)
     filename = f"workspace-{agent_id}.zip"
     return StreamingResponse(
@@ -603,6 +629,7 @@ async def import_workspace_archive(
     ws = await require_running_workspace(
         agent_id, user=user, as_user=as_user, server=server, owner_only=True
     )
+    await assert_workspace_io_paths(ws, ".", server=server, agent_id=agent_id, recursive=True)
     local_ws = resolve_agent_workspace_dir(server, agent_id)
     result = await import_workspace_zip(
         ws,

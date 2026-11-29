@@ -29,6 +29,7 @@ from octop.infra.cron.manager import CronManager
 from octop.infra.db.factory import open_database, should_defer_control_plane_db
 from octop.infra.db.migrate import run_migrations
 from octop.infra.db.services import SharedServices, build_shared_services
+from octop.infra.errors import ErrorCode
 from octop.infra.gateway.gateway import Gateway
 from octop.infra.proactive.scheduler import ProactiveCareScheduler
 from octop.infra.proactive.service import ProactiveCareService
@@ -349,6 +350,11 @@ class OctopServer:
                 self._device_manager.clear()
             self._device_manager = DeviceManager(self.services)
         return self._device_manager
+
+    def revoke_user_sessions(self, user_id: int, *, reason: ErrorCode) -> None:
+        if self.app_runtime is not None:
+            self.app_runtime.gateway.ws_hub.revoke_user_sockets(user_id, reason=reason)
+        self.device_manager.disconnect_user(user_id, reason=reason)
 
     # Backward compat: expose user_manager directly
     @property

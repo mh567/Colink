@@ -19,6 +19,8 @@ An authenticated request renews the token once less than two-thirds of that
 lifetime remains, so active use extends the session from the last renewal.
 Changing the password invalidates outstanding tokens; the change-password
 response returns a replacement in `X-Octop-Access-Token`.
+If the account is disabled or the token's password or MFA version changes during
+a request, that request does not renew the token. Re-enabling an account requires a new login.
 Rotating the JWT secret (`octop admin rotate-jwt-secret`) invalidates
 every outstanding token immediately. Login attempts are rate-limited
 (`OCTOP_LOGIN_MAX_ATTEMPTS` / `OCTOP_LOGIN_LOCKOUT_SECONDS`); the
@@ -300,6 +302,10 @@ and `allow_download` still apply to users who can already view the package.
 
 ## Chat (WebSocket)
 
+The server closes dashboard chat (including Bridge) and notification WebSockets with code `4001`
+when the signed-in user changes their password, an administrator resets their password or MFA,
+or the account is disabled or deleted. Reconnecting requires a valid access token.
+
 | Path | Auth | Notes |
 |------|------|-------|
 | `WS /agents/{id}/chat/ws?token=<jwt>` | owner | Primary dashboard turn endpoint. Session bindings come from the authenticated user and expert; both explicit and bound threads must belong to that user. Send `{"type":"user_turn", ...}` frames (optional `hitl_policy` is a thread-scoped tool-approval bypass); server replies with harness stream chunks ending in `{"type":"done"}` or `{"type":"error","message":"..."}`. `{"type":"ping"}` → `{"type":"pong"}`. `{"type":"subscribe","thread_id"}` → `{"type":"turn_status","thread_id","active"}` plus a `steer.queue_snapshot` baseline (attach to an in-flight turn without cancelling on disconnect). `{"type":"cancel","thread_id"}` stops the active turn and discards its queued steers (explicit stop; disconnect alone does **not** cancel). See [Mid-turn steering](#mid-turn-steering) for steer frames. |
@@ -541,6 +547,9 @@ Bundled experts live in `src/octop/infra/agents/experts/library/`
 
 ## Workspace, skills, subagents, memory, files
 
+Workspace file operations reject server data outside the current expert's managed
+workspace. Explicit external paths remain subject to the configured backend.
+
 | Method | Path | Auth | Notes |
 |--------|------|------|-------|
 | `GET`    | `/agents/{aid}/workspace/tree` | owner | list dir (default `.`) |
@@ -742,6 +751,8 @@ Streamable HTTP endpoint:
 
 Use the same JWT bearer token as the REST API. Use HTTPS when the endpoint is
 available outside the local host. The default token lifetime is 24 hours.
+Listing, calling and resuming experts require ownership or access through the
+expert's sharing settings for every account.
 
 The server exposes three tools:
 
@@ -845,6 +856,11 @@ endpoint (public, mounted directly in `api/app.py`).
 | `GET`    | `/admin/overview` | admin | `{user_count, agent_count, ...}` |
 | `GET`    | `/admin/audit-log` | admin | Read-only query; `request_id` filters by operation ID before the row limit. Only native file events are hidden and pruned after 90 days; login, role changes and other audit events are unaffected. |
 | `GET`    | `/admin/metrics` | admin | `{messages_total, stream_errors_total, cron_runs_total, cron_errors_total, agent_active, ...}` |
+
+The system backup console can create, list and restore archives. The archive download
+routes `GET /admin/backup/files/{filename}` and `GET /admin/backup/export` return `403`
+because a system archive can contain other users' private content. Server operators
+can copy stored archives from the server or create an archive with `octop backup create`.
 
 ## Envs
 

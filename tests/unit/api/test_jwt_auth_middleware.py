@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 
 import httpx
 import pytest
+from fastapi import Request
 from tests.support.app import ensure_control_plane_bound, write_octop_config
-from tests.support.auth import bearer, bootstrap_admin, login
+from tests.support.auth import auth_header, bearer, bootstrap_admin, ensure_users, login
 
 from octop.api.app import build_app
 from octop.api.deps import (
@@ -137,6 +139,58 @@ async def test_near_expiry_token_gets_sliding_renew(client) -> None:
     assert renewed != short
     payload = decode_token(secret, renewed)
     assert int(payload["exp"]) - int(payload["iat"]) == srv.services.config.access_token_ttl_seconds
+
+
+@pytest.mark.parametrize("account_change", ["reset_password", "disable"])
+async def test_in_flight_response_does_not_renew_revoked_login(client, account_change) -> None:
+    c, srv, home = client
+    await bootstrap_admin(c, home)
+    admin_auth = await auth_header(c)
+    await ensure_users(c, admin_auth, "employee")
+    user = srv.user_manager.get("employee")
+    secret = srv.services.secret_repo.get("jwt")
+    short = sign_token(
+        secret,
+        sub=user.id,
+        uname=user.username,
+        role=user.role,
+        purpose=PURPOSE_ACCESS,
+        ttl_seconds=60,
+    )
+    request_started = asyncio.Event()
+    finish_response = asyncio.Event()
+
+    async def waiting_route(request: Request) -> dict[str, bool]:
+        assert request.state.octop_user.id == user.id
+        request_started.set()
+        await finish_response.wait()
+        return {"ok": True}
+
+    c._transport.app.add_api_route("/api/test-waiting-response", waiting_route, methods=["PUT"])
+    async with asyncio.TaskGroup() as tasks:
+        pending = tasks.create_task(c.put("/api/test-waiting-response", headers=bearer(short)))
+        await asyncio.wait_for(request_started.wait(), timeout=5)
+        try:
+            if account_change == "reset_password":
+                response = await c.post(
+                    f"/api/users/{user.id}/reset-password",
+                    headers=admin_auth,
+                    json={"new_password": "ChangedPass12"},
+                )
+                assert response.status_code == 204
+            else:
+                response = await c.patch(
+                    f"/api/users/{user.id}",
+                    headers=admin_auth,
+                    json={"disabled": True},
+                )
+                assert response.status_code == 200
+        finally:
+            finish_response.set()
+
+    assert pending.result().status_code == 200
+    received_replacement = ACCESS_TOKEN_RESPONSE_HEADER in pending.result().headers
+    assert not received_replacement
 
 
 async def test_maybe_sliding_renew_helper_threshold(client) -> None:

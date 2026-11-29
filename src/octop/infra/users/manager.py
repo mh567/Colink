@@ -741,29 +741,28 @@ class UserManager:
         self._services.user_repo.set_preferences_json(row.id, merged)
 
     async def disable(self, username: str) -> None:
-        row = self._services.user_repo.get_by_username(username)
-        if row is None:
-            raise OctopError(ErrorCode.NOT_FOUND, "user not found")
         async with self._lock:
+            row = self._services.user_repo.get_by_username(username)
+            if row is None:
+                raise OctopError(ErrorCode.NOT_FOUND, "user not found")
+            self._services.user_repo.set_disabled(row.id, True)
             self._users.pop(username, None)
-        self._services.user_repo.set_disabled(row.id, True)
         self._services.audit_repo.write(actor=ACTOR_ADMIN, action="user.disable", target=username)
 
     async def enable(self, username: str) -> None:
-        row = self._services.user_repo.get_by_username(username)
-        if row is None:
-            raise OctopError(ErrorCode.NOT_FOUND, "user not found")
-        self._services.user_repo.set_disabled(row.id, False)
-        user = User(
-            id=row.id,
-            username=row.username,
-            role=str(row.role),
-            display_name=row.display_name,
-            locale=normalize_locale(row.locale),
-            permissions=list(row.permissions),
-        )
         async with self._lock:
-            self._users[username] = user
+            row = self._services.user_repo.get_by_username(username)
+            if row is None:
+                raise OctopError(ErrorCode.NOT_FOUND, "user not found")
+            self._services.user_repo.set_disabled(row.id, False)
+            self._users[username] = User(
+                id=row.id,
+                username=row.username,
+                role=str(row.role),
+                display_name=row.display_name,
+                locale=normalize_locale(row.locale),
+                permissions=list(row.permissions),
+            )
         self._services.audit_repo.write(actor=ACTOR_ADMIN, action="user.enable", target=username)
 
     async def unlock_login(self, username: str) -> None:

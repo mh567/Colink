@@ -2146,7 +2146,7 @@
   },
   "backup": {
     "storedTitle": "Backup files",
-    "storedDesc": "System backups are stored in the directory below. Download or restore with one click.",
+    "storedDesc": "System backups are stored in the directory below. To copy an archive, use the server host.",
     "createButton": "Create backup",
     "createModalTitle": "Choose backup contents",
     "createModalDesc": "Core database data is always included. Select any additional content you need.",
@@ -6175,7 +6175,7 @@
     "roleAdminHint": "Manage system settings, users, and permissions",
     "roleUserHint": "Use their own experts and workspace; no admin console",
     "roleLegendTitle": "Account type",
-    "roleLegend": "Admins manage system settings, users, and permissions. Private content is visible only to its owner. Shared content follows its access settings. Custom roles show the template name in the account-type column.",
+    "roleLegend": "Admins manage system settings, users, and permissions. Private experts and chats follow the same access rules for all accounts. Custom roles show the template name in the account-type column.",
     "formUsername": "Username",
     "formPassword": "Password",
     "formPasswordConfirm": "Confirm password",
