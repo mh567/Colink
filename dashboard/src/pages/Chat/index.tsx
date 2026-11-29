@@ -389,6 +389,14 @@ function ChatPageInner() {
   const autoResumedApprovalRef = useRef<string | null>(null);
 
   const refreshBrowserRef = useRef<() => void>(() => {});
+  const bridgeConnectionId =
+    activeAgent?.bridge && activeAgent.bridge_connection_id
+      ? activeAgent.bridge_connection_id
+      : null;
+  const canUseBrowser = userCan(
+    user,
+    bridgeConnectionId ? "bridge" : "browser",
+  );
 
   const { hasBrowserTool, setHasBrowserTool } = useBrowserToolDetection(
     activeThreadId,
@@ -404,11 +412,13 @@ function ChatPageInner() {
     refresh: refreshBrowserSession,
   } = useBrowserSessionState(
     threadId,
-    hasBrowserTool,
-    activeAgent?.bridge ? activeAgent.bridge_connection_id : null,
+    canUseBrowser && hasBrowserTool,
+    bridgeConnectionId,
   );
 
-  refreshBrowserRef.current = refreshBrowserSession;
+  refreshBrowserRef.current = () => {
+    if (canUseBrowser) refreshBrowserSession();
+  };
 
   const {
     dockOpen,
@@ -435,11 +445,13 @@ function ChatPageInner() {
     setActiveTab: setDockActiveTab,
   } = useChatDockPanel(isMobile, resolvedAgentId);
 
+  useEffect(() => {
+    if (!canUseBrowser && openTabs.some((tab) => tab.kind === "browser")) {
+      closeDockTab("browser");
+    }
+  }, [canUseBrowser, closeDockTab, openTabs]);
+
   const chromeCheckInFlightRef = useRef(false);
-  const bridgeConnectionId =
-    activeAgent?.bridge && activeAgent.bridge_connection_id
-      ? activeAgent.bridge_connection_id
-      : null;
   const ensureChromeThen = useCallback(
     async (then: () => void) => {
       // A live session means Chrome is already running — skip the probe.
@@ -503,9 +515,10 @@ function ChatPageInner() {
   }, [ensureChromeThen, openBrowserTab]);
 
   const dockAddTab = useMemo((): ChatDockAddTabHandlers => {
-    const handlers: ChatDockAddTabHandlers = {
-      onOpenBrowser: handleOpenBrowserTab,
-    };
+    const handlers: ChatDockAddTabHandlers = {};
+    if (canUseBrowser) {
+      handlers.onOpenBrowser = handleOpenBrowserTab;
+    }
     if (!sharedExpertViewer) {
       handlers.onOpenWorkspace = openWorkspaceTab;
       handlers.workspaceDisabled = !agentChatReady;
@@ -519,6 +532,7 @@ function ChatPageInner() {
   }, [
     agentChatReady,
     canTerminal,
+    canUseBrowser,
     handleOpenBrowserTab,
     openFileList,
     openTerminalTab,
@@ -1462,14 +1476,16 @@ function ChatPageInner() {
                     >
                       <FolderOpen size={18} strokeWidth={1.8} />
                     </button>
-                    <button
-                      className={styles.menuBtn}
-                      onClick={() => void handleToggleBrowserPanel()}
-                      title={t("chat.openBrowser")}
-                      aria-label={t("chat.openBrowser")}
-                    >
-                      <Globe size={18} strokeWidth={1.8} />
-                    </button>
+                    {canUseBrowser && (
+                      <button
+                        className={styles.menuBtn}
+                        onClick={() => void handleToggleBrowserPanel()}
+                        title={t("chat.openBrowser")}
+                        aria-label={t("chat.openBrowser")}
+                      >
+                        <Globe size={18} strokeWidth={1.8} />
+                      </button>
+                    )}
                     {!sharedExpertViewer && panelFilePaths.length > 0 && (
                       <button
                         className={styles.menuBtn}
@@ -1595,7 +1611,11 @@ function ChatPageInner() {
                     onAcpPermissionSelect={handleAcpPermissionSelect}
                     onHitlDecision={handleHitlDecision}
                     onTurnRailVisibilityChange={setTurnRailVisible}
-                    onOpenBrowser={hasBrowserTool ? openBrowserTab : undefined}
+                    onOpenBrowser={
+                      canUseBrowser && hasBrowserTool
+                        ? openBrowserTab
+                        : undefined
+                    }
                     onEditFile={
                       !sharedExpertViewer && panelFilePaths.length > 0
                         ? openFileList
@@ -1731,49 +1751,51 @@ function ChatPageInner() {
                       </span>
                     </Tooltip>
                   )}
-                  <Tooltip
-                    title={
-                      browserSessionId
-                        ? t("browserWorkspace.browserStatusActive", {
-                            owner:
-                              browserControlOwner === "agent"
-                                ? t("browserWorkspace.agentControl")
-                                : t("browserWorkspace.userTakeover"),
-                          })
-                        : t("browserWorkspace.browserStatusIdle")
-                    }
-                    mouseEnterDelay={0.35}
-                    placement="left"
-                  >
-                    <span className={styles.chatFloatBtnWrap}>
-                      <button
-                        type="button"
-                        className={cx(
-                          styles.browserStatusBtn,
-                          browserSessionId && styles.browserStatusActive,
-                          browserSessionId &&
-                            (browserSessionState === "awaiting_user_auth" ||
-                              browserSessionState === "authenticating") &&
-                            styles.browserStatusAuth,
-                          browserSessionId &&
-                            browserControlOwner === "user" &&
-                            styles.browserStatusTakeover,
-                        )}
-                        onClick={() => void handleToggleBrowserPanel()}
-                        aria-label={t("chat.openBrowser")}
-                      >
-                        <Globe size={20} strokeWidth={2.1} />
-                        {browserSessionId && (
-                          <span
-                            className={cx(
-                              styles.browserStatusDot,
-                              styles[`browserStatus_${browserControlOwner}`],
-                            )}
-                          />
-                        )}
-                      </button>
-                    </span>
-                  </Tooltip>
+                  {canUseBrowser && (
+                    <Tooltip
+                      title={
+                        browserSessionId
+                          ? t("browserWorkspace.browserStatusActive", {
+                              owner:
+                                browserControlOwner === "agent"
+                                  ? t("browserWorkspace.agentControl")
+                                  : t("browserWorkspace.userTakeover"),
+                            })
+                          : t("browserWorkspace.browserStatusIdle")
+                      }
+                      mouseEnterDelay={0.35}
+                      placement="left"
+                    >
+                      <span className={styles.chatFloatBtnWrap}>
+                        <button
+                          type="button"
+                          className={cx(
+                            styles.browserStatusBtn,
+                            browserSessionId && styles.browserStatusActive,
+                            browserSessionId &&
+                              (browserSessionState === "awaiting_user_auth" ||
+                                browserSessionState === "authenticating") &&
+                              styles.browserStatusAuth,
+                            browserSessionId &&
+                              browserControlOwner === "user" &&
+                              styles.browserStatusTakeover,
+                          )}
+                          onClick={() => void handleToggleBrowserPanel()}
+                          aria-label={t("chat.openBrowser")}
+                        >
+                          <Globe size={20} strokeWidth={2.1} />
+                          {browserSessionId && (
+                            <span
+                              className={cx(
+                                styles.browserStatusDot,
+                                styles[`browserStatus_${browserControlOwner}`],
+                              )}
+                            />
+                          )}
+                        </button>
+                      </span>
+                    </Tooltip>
+                  )}
                 </div>
               )}
 
@@ -1923,7 +1945,11 @@ function ChatPageInner() {
             agentId={resolvedAgentId ?? ""}
             filePaths={sharedExpertViewer ? [] : panelFilePaths}
             agentNameById={dockAgentNameById}
-            openTabs={openTabs}
+            openTabs={
+              canUseBrowser
+                ? openTabs
+                : openTabs.filter((tab) => tab.kind !== "browser")
+            }
             activeTabId={activeTabId}
             onSelectTab={setDockActiveTab}
             onCloseTab={closeDockTab}

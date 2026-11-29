@@ -60,6 +60,7 @@ from octop.infra.agents.settings.runtime_limits import (
 from octop.infra.agents.settings.runtime_limits import (
     resolve_context_max_tokens as config_context_max_tokens,
 )
+from octop.infra.agents.workspace.dir import assert_external_workspace_available
 from octop.infra.backend.docker_spec import (
     enrich_docker_backend_spec,
     inject_docker_global_environment,
@@ -821,7 +822,17 @@ class AgentManager:
 
             # Create-time: user-assigned workspace_dir wins; otherwise default+encode.
             # After insert, resolve_workspace_dir reads the DB value as source of truth.
-            seed_workspace_dir_on_create(config, paths=self._paths, agent_id=agent_id)
+            await asyncio.to_thread(
+                assert_external_workspace_available,
+                config,
+                repo=self._repos.agent_repo,
+                paths=self._paths,
+                owner_id=spec.user_id,
+                agent_id=agent_id,
+            )
+            await asyncio.to_thread(
+                seed_workspace_dir_on_create, config, paths=self._paths, agent_id=agent_id
+            )
             # ``system_files_path`` is an internal layout control and must not
             # be user-configurable. New agents always use the default prefix.
             config.pop("system_files_path", None)
@@ -1057,6 +1068,8 @@ class AgentManager:
 
     async def update(self, agent_id: str, **kwargs: Any) -> AgentRow:
         """Update agent config in DB and reload harness agent in the background."""
+        workspace_owner_id: int | None = None
+        parsed_profile_cfg: dict[str, Any] = {}
         runtime_updates = {
             key: kwargs.pop(key) for key in AGENT_RUNTIME_CONFIG_KEYS if key in kwargs
         }
@@ -1119,6 +1132,7 @@ class AgentManager:
                     owner_row.user_id,
                     parsed_profile_cfg.get("backend"),
                 )
+                workspace_owner_id = owner_row.user_id
             lifted = extract_profile_from_config(parsed_profile_cfg)
             kwargs["config_json"] = dumps_config(parsed_profile_cfg)
             for key, value in lifted.items():
@@ -1141,18 +1155,28 @@ class AgentManager:
                 self.validate_mcp_servers(
                     resource_owner.user_id, _stored_id_list(kwargs["mcp_servers"])
                 )
-        new_name = kwargs.get("name")
-        if isinstance(new_name, str):
-            row = self._repos.agent_repo.get(agent_id)
-            if row is None:
-                raise OctopError(ErrorCode.AGENT_NOT_FOUND, f"agent {agent_id!r} not found")
-            if new_name != row.name:
-                self._assert_agent_name_available(
-                    row.user_id,
-                    new_name,
-                    exclude_agent_id=agent_id,
+        async with self._lock:
+            if workspace_owner_id is not None:
+                await asyncio.to_thread(
+                    assert_external_workspace_available,
+                    parsed_profile_cfg,
+                    repo=self._repos.agent_repo,
+                    paths=self._paths,
+                    owner_id=workspace_owner_id,
+                    agent_id=agent_id,
                 )
-        self._repos.agent_repo.update_config(agent_id, **kwargs)
+            new_name = kwargs.get("name")
+            if isinstance(new_name, str):
+                row = self._repos.agent_repo.get(agent_id)
+                if row is None:
+                    raise OctopError(ErrorCode.AGENT_NOT_FOUND, f"agent {agent_id!r} not found")
+                if new_name != row.name:
+                    self._assert_agent_name_available(
+                        row.user_id,
+                        new_name,
+                        exclude_agent_id=agent_id,
+                    )
+            self._repos.agent_repo.update_config(agent_id, **kwargs)
         row = self._repos.agent_repo.get(agent_id)
         if row is None:
             raise OctopError(ErrorCode.AGENT_NOT_FOUND, f"agent {agent_id!r} not found")

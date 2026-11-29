@@ -1,4 +1,4 @@
-import { request, requestBlob, requestUpload } from "../request";
+import { request, requestUpload } from "../request";
 
 export interface BackupFileItem {
   name: string;
@@ -81,9 +81,6 @@ export const backupApi = {
       body: JSON.stringify(options),
     }),
 
-  downloadBackup: (filename: string): Promise<Blob> =>
-    requestBlob(`/admin/backup/files/${encodeURIComponent(filename)}`),
-
   restoreBackup: (
     filename: string,
     restoreConfig = true,
@@ -116,7 +113,4 @@ export const backupApi = {
     formData.append("file", file);
     return requestUpload("/admin/backup/import", formData, {}, onProgress);
   },
-
-  /** Ephemeral download without saving to backups dir. */
-  exportBackup: (): Promise<Blob> => requestBlob("/admin/backup/export"),
 };

@@ -52,11 +52,10 @@ def sign_token(
         "iat": now,
         "exp": now + ttl_seconds,
     }
-    if purpose == PURPOSE_ACCESS:
+    if purpose in (PURPOSE_ACCESS, PURPOSE_MFA):
         payload["mfa_version"] = int(mfa_version)
         payload["password_version"] = int(password_version)
-    elif purpose == PURPOSE_MFA:
-        payload["mfa_version"] = int(mfa_version)
+    if purpose == PURPOSE_MFA:
         if amr is None:
             raise ValueError("mfa tokens require amr")
         payload["amr"] = amr

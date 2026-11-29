@@ -19,6 +19,8 @@ An authenticated request renews the token once less than two-thirds of that
 lifetime remains, so active use extends the session from the last renewal.
 Changing the password invalidates outstanding tokens; the change-password
 response returns a replacement in `X-Octop-Access-Token`.
+If the account is disabled or the token's password or MFA version changes during
+a request, that request does not renew the token. Re-enabling an account requires a new login.
 Rotating the JWT secret (`octop admin rotate-jwt-secret`) invalidates
 every outstanding token immediately. Login attempts are rate-limited
 (`OCTOP_LOGIN_MAX_ATTEMPTS` / `OCTOP_LOGIN_LOCKOUT_SECONDS`); the
@@ -122,13 +124,13 @@ does not set these headers itself.
 | `POST`   | `/users/{id}/unlock-login` | admin | `204` (clears the lockout) |
 | `DELETE` | `/users/{id}` | admin | `204` |
 
+管理员在“用户管理”创建、停用和重置员工账号。重置口令会使旧口令、旧访问令牌和等待二次验证的登录失效。停用后拒绝登录及后续产品请求。重新启用后需要重新登录。
+
 ## 本人设备接入
 
-本节及后续设备任务接口供保留的 Wails 客户端使用。新版 Electron 的普通聊天和单次本机文本读取不要求设备审批或预先绑定目录，见[统一对话与本机材料](#统一对话与本机材料)。
+本节及后续设备任务接口供保留的 Wails 客户端使用。网页和 Electron 的旧设备、目录和任务地址会转到统一对话。Electron 的普通聊天和单次本机文本读取无需设备审批或预先绑定目录，见[统一对话与本机材料](#统一对话与本机材料)。
 
-管理员继续在“用户管理”创建、停用和重置员工账号；重置口令会使旧口令和旧访问令牌失效，停用后拒绝登录及后续产品请求。
-
-员工在桌面客户端设置中填写企业服务地址，重启后登录，从“本人设备”发起接入。客户端在本机保存 Ed25519 私钥，只发送公钥并签署服务端的一次性挑战。首次申请为 `pending`；管理员在同页的设备管理区域核对员工和设备 ID 后批准为 `approved`，也可撤销为 `revoked`。浏览器页面可以查看状态和管理登记，不能代替桌面客户端证明当前设备。一个设备公钥只绑定一个员工；管理员身份不能接管该员工的设备连接。
+员工在 Wails 设置中填写企业服务地址，重启后登录，从“本人设备”发起接入。客户端在本机保存 Ed25519 私钥，只发送公钥并签署服务端的一次性挑战。首次申请为 `pending`；管理员在同页的设备管理区域核对员工和设备 ID 后批准为 `approved`，也可撤销为 `revoked`。一个设备公钥只绑定一个员工。设备连接只允许设备所属员工使用。
 
 | Method | Path | Auth | Notes |
 |--------|------|------|-------|
@@ -266,7 +268,7 @@ Windows 的读写授权目录支持经确认的覆盖和删除。Linux 使用[�
 
 | Method | Path | Auth | Notes |
 |--------|------|------|-------|
-| `GET`    | `/agents` | user | `[{id, agent_id, name, persona_mbti, state, unread_count, ...}]` |
+| `GET`    | `/agents` | user | 默认返回本人专家和获准使用的共享专家，分组共享要求当前账号属于授权组。`scope=all` 要求用户管理权限，对其他账号的专家只返回管理摘要。 |
 | `POST`   | `/agents` | user | body `{name, persona_mbti?, default_model?, system_prompt?, description?, icon?, template_name?, config?}` → `201` |
 | `GET`    | `/agents/{id}` | owner | full agent row |
 | `PATCH`  | `/agents/{id}` | owner | body subset of create body |
@@ -299,6 +301,13 @@ and `allow_download` still apply to users who can already view the package.
 | `POST` | `/agents/{id}/skills/{slug}/push-to-package` | owner (`skill_packages`) | body `{package_id, overwrite?: boolean}`; copy a workspace skill into a package created by the user (or any package for admins) |
 
 ## Chat (WebSocket)
+
+The server closes chat (including Bridge), notifications, realtime speech recognition, and legacy
+control WebSockets in the same server process with code `4001` when the signed-in user changes
+their password, an administrator resets their password or MFA, or the account is disabled or deleted.
+Reconnecting requires a valid access token. Terminal, browser, desktop, mobile, ADB and Bridge
+connections also close with code `4003` when their module permission is removed. Revoked
+terminal sessions are stopped even while detached.
 
 | Path | Auth | Notes |
 |------|------|-------|
@@ -541,6 +550,13 @@ Bundled experts live in `src/octop/infra/agents/experts/library/`
 
 ## Workspace, skills, subagents, memory, files
 
+Workspace file operations reject server data outside the current expert's managed
+workspace, private workspaces registered to other accounts, and the configured SQLite
+database and its journal files, including paths stored outside the server data directory.
+An account cannot register a workspace that overlaps another account's external workspace.
+Explicit external paths remain subject to the configured backend.
+`~/` refers to the server process's home directory.
+
 | Method | Path | Auth | Notes |
 |--------|------|------|-------|
 | `GET`    | `/agents/{aid}/workspace/tree` | owner | list dir (default `.`) |
@@ -742,6 +758,8 @@ Streamable HTTP endpoint:
 
 Use the same JWT bearer token as the REST API. Use HTTPS when the endpoint is
 available outside the local host. The default token lifetime is 24 hours.
+Listing, calling and resuming experts require ownership or access through the
+expert's sharing settings for every account.
 
 The server exposes three tools:
 
@@ -810,13 +828,15 @@ endpoint (public, mounted directly in `api/app.py`).
 |--------|------|------|-------|
 | `WS`/`POST`/`GET`/… | `/agents/{aid}/terminal` | owner | AI-assisted remote PTY |
 | `GET` | `/agents/{aid}/terminal/context` | owner | recent terminal context for the AI helper |
-| `WS`/`POST`/`GET`/… | `/browser/...` | user | octop-browser sessions, live stream, record/replay |
+| `WS`/`POST`/`GET`/… | `/browser/...` | user (`browser` required for live streaming) | octop-browser sessions, live stream, record/replay |
 | `POST` | `/browser/shutdown` | user | stop the current user's Octop-managed Chrome |
 | `POST` | `/agents/{aid}/upload` | agent owner only | multipart upload → `{workspace}/inbound/` |
 | `POST` | `/downloads/link` | user | multipart `file` → `{url, filename, expires_in}`: short-lived link for in-app browsers (WeChat, …) that cannot save `blob:` downloads; capped at `max_upload_mb` |
 | `GET`  | `/downloads/link/{token}` | public (token) | serve that file as an attachment until it expires (10 min); the token is the only credential |
 
 聊天附件响应中的 `access_url` 指向现有工作区下载或媒体预览接口（`/agents/{aid}/workspace/download?path=...`、`/agents/{aid}/media/preview?source=...&mime_type=...`），由登录身份校验所有权，不提供独立的 `/files/*` 附件接口。
+
+Bridge 连接仅供所有者和获明确分组授权的成员使用。获授权的其他成员可使用共享对话和查看浏览器状态。共享权限撤回后，浏览器连接在发送下一条状态前关闭。已打开的对话在转发下一条消息前停止中继，并收到 `BRIDGE_NOT_FOUND`。只有连接所有者可接收画面、移交或操作浏览器。
 
 ## Updates, ollama, i18n, plugins, slash, preferences
 
@@ -845,6 +865,11 @@ endpoint (public, mounted directly in `api/app.py`).
 | `GET`    | `/admin/overview` | admin | `{user_count, agent_count, ...}` |
 | `GET`    | `/admin/audit-log` | admin | Read-only query; `request_id` filters by operation ID before the row limit. Only native file events are hidden and pruned after 90 days; login, role changes and other audit events are unaffected. |
 | `GET`    | `/admin/metrics` | admin | `{messages_total, stream_errors_total, cron_runs_total, cron_errors_total, agent_active, ...}` |
+
+The system backup console can create, list and restore archives. The archive download
+routes `GET /admin/backup/files/{filename}` and `GET /admin/backup/export` return `403`
+because a system archive can contain other users' private content. Server operators
+can copy stored archives from the server or create an archive with `octop backup create`.
 
 ## Envs
 

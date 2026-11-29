@@ -22,6 +22,7 @@ from starlette.websockets import WebSocketState
 
 from octop.api.routers import terminal
 from octop.infra.errors import ErrorCode, OctopError
+from octop.infra.gateway.ws.ws_hub import WebSocketHub
 
 posix_only = pytest.mark.skipif(os.name != "posix", reason="POSIX terminal required")
 
@@ -202,7 +203,10 @@ class _FakeWS:
 def _make_server(*, has_agent: bool = True) -> tuple[object, Mock]:
     get_row = Mock(return_value=SimpleNamespace(name="bot", user_id=1) if has_agent else None)
     server = SimpleNamespace(
-        app_runtime=SimpleNamespace(agent_registry=SimpleNamespace(get_row=get_row)),
+        app_runtime=SimpleNamespace(
+            agent_registry=SimpleNamespace(get_row=get_row),
+            gateway=SimpleNamespace(ws_hub=WebSocketHub()),
+        ),
         services=SimpleNamespace(
             paths=SimpleNamespace(ensure_agent_workspace=lambda _aid: "/tmp/ws")
         ),

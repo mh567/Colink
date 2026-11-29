@@ -17,7 +17,7 @@ from octop.api.common.agent import (
 )
 from octop.api.common.agent_runtime import AgentRuntimeFields, runtime_field_updates
 from octop.api.common.validators import assert_user_backend_root_dirs
-from octop.api.common.workspace import require_agent_workspace
+from octop.api.common.workspace import require_agent_workspace, validate_workspace_config_paths
 from octop.api.deps import current_user, get_server
 from octop.infra.agents.experts.avatar import (
     agent_avatar_api_path,
@@ -231,7 +231,7 @@ async def list_agents(
     server: Any = Depends(get_server),
     scope: Literal["mine", "all"] = Query(
         "mine",
-        description="mine: agents owned by the current user; all: every agent (admin only)",
+        description="mine: owned and accessible shared agents; all: user management summaries",
     ),
 ) -> list[dict[str, Any]]:
     """List agents for the dashboard.
@@ -288,7 +288,7 @@ async def list_agents(
     owned = registry.list_agents(user.id)
     shared = server.services.agent_repo.list_shared(
         exclude_user_id=user.id,
-        viewer_user_id=None if user.is_admin else user.id,
+        viewer_user_id=user.id,
     )
     rows = list({row.agent_id: row for row in [*shared, *owned]}.values())
     shared_owner_username_by_id: dict[int, str] = {}
@@ -329,6 +329,7 @@ async def create_agent(
     if body.config.get("local_only"):
         raise OctopError(ErrorCode.FORBIDDEN, "use local expert creation")
     if isinstance(body.config, dict):
+        await validate_workspace_config_paths(server, body.config, owner_id=user.id)
         assert_user_backend_root_dirs(
             user,
             body.config.get("backend"),
@@ -472,6 +473,9 @@ async def patch_agent(
             ) from exc
         assert_local_resources(server.services, user, checked)
     if body.config is not None and isinstance(body.config, dict):
+        await validate_workspace_config_paths(
+            server, body.config, owner_id=user.id, agent_id=agent_id
+        )
         assert_user_backend_root_dirs(
             user,
             body.config.get("backend"),

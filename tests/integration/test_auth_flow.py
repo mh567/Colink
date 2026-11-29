@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from tests.support.auth import bootstrap_admin
+from tests.support.auth import auth_header, bootstrap_admin, ensure_users
 
 
 @pytest.fixture
@@ -71,6 +71,44 @@ async def test_invalid_token_401(client):
     await bootstrap_admin(c, home, username="a", password="TestPass12")
     r = await c.get("/api/auth/me", headers={"Authorization": "Bearer not.a.token"})
     assert r.status_code == 401
+
+
+async def test_reenabled_employee_must_sign_in_again(client) -> None:
+    c, _srv, home = client
+    await bootstrap_admin(c, home)
+    admin_auth = await auth_header(c)
+    employee_auth = (await ensure_users(c, admin_auth, "employee"))["employee"]
+    me = await c.get("/api/auth/me", headers=employee_auth)
+    employee_url = f"/api/users/{me.json()['id']}"
+
+    disabled = await c.patch(employee_url, headers=admin_auth, json={"disabled": True})
+    assert disabled.status_code == 200
+    assert (await c.get("/api/auth/me", headers=employee_auth)).status_code == 403
+    enabled = await c.patch(employee_url, headers=admin_auth, json={"disabled": False})
+    assert enabled.status_code == 200
+
+    assert (await c.get("/api/auth/me", headers=employee_auth)).status_code == 401
+    fresh_auth = await auth_header(c, username="employee")
+    assert (await c.get("/api/auth/me", headers=fresh_auth)).status_code == 200
+
+
+async def test_account_admin_cannot_download_system_backup(client) -> None:
+    c, _srv, home = client
+    await bootstrap_admin(c, home)
+    admin_auth = await auth_header(c)
+    prefix = "/api/admin/backup"
+
+    creation = await c.post(f"{prefix}/create", headers=admin_auth)
+    assert creation.status_code == 200
+    filename = creation.json()["item"]["name"]
+    listed = await c.get(f"{prefix}/list", headers=admin_auth)
+    assert listed.status_code == 200
+    assert filename in {item["name"] for item in listed.json()["items"]}
+
+    existing = await c.get(f"{prefix}/files/{filename}", headers=admin_auth)
+    exported = await c.get(f"{prefix}/export", headers=admin_auth)
+    assert existing.status_code == 403
+    assert exported.status_code == 403
 
 
 async def test_health_no_auth_required(client):

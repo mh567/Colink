@@ -262,9 +262,11 @@ export default function LocalExpertsPanel() {
         <Button disabled={busy} onClick={() => void perform(load)}>
           {t("localExperts.refresh", "刷新")}
         </Button>
-        <Button onClick={() => navigate("/devices")}>
-          {t("localExperts.run", "前往本机任务")}
-        </Button>
+        {desktop && (
+          <Button onClick={() => navigate("/devices/tasks")}>
+            {t("localExperts.run", "前往本机任务")}
+          </Button>
+        )}
       </Space>
       <Typography.Title level={4}>
         {t("localExperts.mine", "我的私人专家")}

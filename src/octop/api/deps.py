@@ -135,7 +135,9 @@ def resolve_user_from_token(server: OctopServer, token: str) -> User:
     if user is None:
         raise OctopError(ErrorCode.USER_DISABLED, "user not active")
     row = server.services.user_repo.get(user.id)
-    current_version = int(row.mfa_version) if row is not None else 0
+    if row is None or row.disabled:
+        raise OctopError(ErrorCode.USER_DISABLED, "user not active")
+    current_version = row.mfa_version
     if purpose is None:
         if current_version != 0:
             raise OctopError(ErrorCode.AUTH_FAILED, "invalid token")
@@ -148,8 +150,7 @@ def resolve_user_from_token(server: OctopServer, token: str) -> User:
         raise OctopError(ErrorCode.AUTH_FAILED, "invalid token") from exc
     if claim_version != current_version:
         raise OctopError(ErrorCode.AUTH_FAILED, "invalid token")
-    current_password_version = int(row.password_version) if row is not None else 0
-    if claim_password_version != current_password_version:
+    if claim_password_version != row.password_version:
         raise OctopError(ErrorCode.AUTH_FAILED, "invalid token")
     return user
 
@@ -164,30 +165,33 @@ def maybe_sliding_renew_token(server: OctopServer, token: str, user: User) -> st
     payload = _decode(server, token)
     try:
         purpose = token_purpose(payload)
+        mfa_version = token_mfa_version(payload)
+        password_version = token_password_version(payload)
     except InvalidToken as exc:
         raise OctopError(ErrorCode.AUTH_FAILED, "invalid token") from exc
-    if purpose is not None and purpose != PURPOSE_ACCESS:
+    if purpose not in (None, PURPOSE_ACCESS) or (purpose is None and mfa_version != 0):
         return None
-    if purpose is None:
-        row = server.services.user_repo.get(user.id)
-        if row is not None and int(row.mfa_version) != 0:
-            return None
     ttl = int(server.services.config.access_token_ttl_seconds)
     remaining = int(payload["exp"]) - int(time.time())
     threshold = max(1, int(ttl * _SLIDING_RENEW_REMAINING_FRACTION))
     if remaining >= threshold:
         return None
+    row = server.services.user_repo.get(user.id)
+    if (
+        row is None
+        or row.disabled
+        or row.mfa_version != mfa_version
+        or row.password_version != password_version
+    ):
+        return None
     secret = server.services.secret_repo.get("jwt")
     if secret is None:
         raise OctopError(ErrorCode.INTERNAL_ERROR, "jwt secret missing")
-    row = server.services.user_repo.get(user.id)
-    mfa_version = int(row.mfa_version) if row is not None else 0
-    password_version = int(row.password_version) if row is not None else 0
     return sign_token(
         secret,
-        sub=user.id,
-        uname=user.username,
-        role=user.role,
+        sub=row.id,
+        uname=row.username,
+        role=row.role,
         purpose=PURPOSE_ACCESS,
         ttl_seconds=ttl,
         mfa_version=mfa_version,

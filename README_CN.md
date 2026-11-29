@@ -188,21 +188,26 @@ Octop 支持两个方向的 ACP 集成：
 
 ### 1. 安装
 
-**macOS / Linux** — 一键安装（推荐）：
+全新安装 Colink 服务端时，安装、初始化和启动都使用同一个 `OCTOP_HOME`。打开新终端后重新设置。
+
+**macOS / Linux** 脚本安装
 
 ```bash
+export OCTOP_HOME="$HOME/.colink-server"
 curl -fsSL https://download.octop.cloud/octop/scripts/install.sh | bash
 ```
 
 **Windows（PowerShell）**：
 
 ```powershell
+$env:OCTOP_HOME = Join-Path $HOME '.colink-server'
 irm https://download.octop.cloud/octop/scripts/install.ps1 | iex
 ```
 
 **Windows（cmd）** — 下载后运行，或从已克隆的仓库执行：
 
 ```bat
+set "OCTOP_HOME=%USERPROFILE%\.colink-server"
 curl -fsSL https://download.octop.cloud/octop/scripts/install.bat -o install.bat
 install.bat
 ```
@@ -215,10 +220,11 @@ source ~/.zshrc   # Zsh
 source ~/.bashrc  # Bash
 ```
 
-安装脚本会将 `octop` 加入 PATH（`~/.octop/bin`）。可选附加组件：
+安装脚本会将所选目录下的 `bin` 加入 PATH。可选附加组件如下。
 
 ```bash
 # 下载 Playwright Chromium 用于浏览器自动化（若系统已有 Chrome / Chromium 则会跳过）
+export OCTOP_HOME="$HOME/.colink-server"
 curl -fsSL https://download.octop.cloud/octop/scripts/install.sh | bash -s -- --extras browser
 ```
 
@@ -251,15 +257,19 @@ pip install octop
 uv sync --locked --extra local-embedding
 ```
 
-### 2. 初始化
+### 2. 初始化全新 Colink 服务端
+
+通过 PyPI 或源码安装时，先按上面的命令设置 `OCTOP_HOME`。
 
 ```bash
 octop init
 ```
 
-交互式向导会在 `~/.octop/` 下创建 SQLite 数据库、JWT 密钥，并引导你设置首个管理员账号。
+向导会在新目录创建数据库和首个管理员账号。使用 PostgreSQL 时，请为全新部署指定独立数据库。
 
 ### 3. 启动
+
+在设置了同一 `OCTOP_HOME` 的终端运行以下命令。已有 Octop 部署升级时继续使用原数据目录，未设置 `OCTOP_HOME` 时仍默认使用 `~/.octop/`。
 
 ```bash
 # 前台运行（API + Web 控制台）
@@ -274,7 +284,9 @@ octop service start
 
 打开 **http://127.0.0.1:8088**。Docker 若设置了合格的 `OCTOP_DEFAULT_PASSWORD`，首次启动会创建管理员（凭据写入 `/data/.octop/credential.txt`）；未设置或密码不合格则打开设置向导（向导口令在 `/data/.octop/octop-login.txt`）。交互式 `octop init` / 设置向导会让你自行设置密码（至少 8 位，且同时包含字母和数字）。
 
-### Docker（推荐用于生产部署）
+### Docker
+
+全新 Colink 离线部署使用[双架构离线编排](docs/T22-双架构服务端离线容器部署.md#离线导入与首次配置)，默认使用 `~/.colink-server`。下面的普通编排继续使用原有 Octop 默认目录。使用普通编排进行全新安装时，先将 `OCTOP_DATA` 设为独立目录。
 
 ```bash
 # 构建并启动

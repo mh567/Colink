@@ -13,6 +13,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from starlette.websockets import WebSocketState
 
+from octop.api.common.user_socket import UserWebSocket, user_socket
 from octop.api.deps import get_server, require_permission, resolve_user_from_token
 from octop.infra.errors import ErrorCode, OctopError
 from octop.infra.users.groups import RESOURCE_BRIDGE, GroupAccess
@@ -39,10 +40,6 @@ def _group_access(server: Any) -> GroupAccess | None:
     if repos is None:
         return None
     return GroupAccess(repos)
-
-
-def _is_admin(user: Any) -> bool:
-    return bool(getattr(user, "is_admin", False))
 
 
 def _enrich_connection_icon(server: Any, payload: dict[str, Any]) -> dict[str, Any]:
@@ -75,29 +72,6 @@ def _connection_payload(server: Any, mgr: Any, row: Any, user: Any) -> dict[str,
             )
         )
     return payload
-
-
-def _require_readable(server: Any, connection_id: str, user: Any) -> Any:
-    """Owner, admin, or shared+group-allowed may use the link."""
-    mgr = _bridge(server)
-    row = mgr.get(connection_id)
-    if row is None:
-        raise OctopError(ErrorCode.BRIDGE_NOT_FOUND, "bridge connection not found")
-    if int(row.owner_user_id) == int(user.id) or _is_admin(user):
-        return row
-    if not bool(getattr(row, "shared", False)):
-        raise OctopError(ErrorCode.BRIDGE_NOT_FOUND, "bridge connection not found")
-    access = _group_access(server)
-    if access is None:
-        raise OctopError(ErrorCode.BRIDGE_NOT_FOUND, "bridge connection not found")
-    access.assert_allowed(
-        user_id=user.id,
-        is_admin=False,
-        resource_type=RESOURCE_BRIDGE,
-        resource_key=connection_id,
-        is_owner=False,
-    )
-    return row
 
 
 def _apply_bridge_visibility(
@@ -280,7 +254,7 @@ async def get_connection(
     server: Any = Depends(get_server),
 ) -> dict[str, Any]:
     mgr = _bridge(server)
-    row = _require_readable(server, connection_id, user)
+    row = mgr.get_usable(connection_id, user.id)
     return _connection_payload(server, mgr, row, user)
 
 
@@ -478,7 +452,7 @@ async def get_bridge_avatar(
     user: Any = Depends(require_permission("bridge")),
     server: Any = Depends(get_server),
 ) -> Response:
-    _require_readable(server, connection_id, user)
+    _bridge(server).get_usable(connection_id, user.id)
     return avatar_response(server.services.avatars("bridge"), connection_id)
 
 
@@ -508,8 +482,7 @@ async def list_remote_agents(
     server: Any = Depends(get_server),
 ) -> list[dict[str, Any]]:
     mgr = _bridge(server)
-    row = _require_readable(server, connection_id, user)
-    agents = await mgr.list_remote_agents(connection_id, owner_user_id=row.owner_user_id)
+    agents = await mgr.list_remote_agents(connection_id, owner_user_id=user.id)
     return [cast(dict[str, Any], item) for item in agents]
 
 
@@ -524,8 +497,7 @@ async def list_remote_resolved_models(
 ) -> list[dict[str, Any]]:
     """Read-only: peer ``GET /api/providers/resolved`` for remote chat model picker."""
     mgr = _bridge(server)
-    row = _require_readable(server, connection_id, user)
-    models = await mgr.list_remote_resolved_models(connection_id, owner_user_id=row.owner_user_id)
+    models = await mgr.list_remote_resolved_models(connection_id, owner_user_id=user.id)
     return [cast(dict[str, Any], item) for item in models]
 
 
@@ -540,10 +512,9 @@ async def get_remote_active_model(
 ) -> dict[str, Any]:
     """Read-only: peer ``GET /api/providers/active-model``."""
     mgr = _bridge(server)
-    row = _require_readable(server, connection_id, user)
     return cast(
         dict[str, Any],
-        await mgr.get_remote_active_model(connection_id, owner_user_id=row.owner_user_id),
+        await mgr.get_remote_active_model(connection_id, owner_user_id=user.id),
     )
 
 
@@ -558,8 +529,7 @@ async def list_remote_knowledge_bases(
 ) -> list[dict[str, Any]]:
     """Read-only: peer ``GET /api/knowledge-bases`` for remote chat KB picker."""
     mgr = _bridge(server)
-    row = _require_readable(server, connection_id, user)
-    bases = await mgr.list_remote_knowledge_bases(connection_id, owner_user_id=row.owner_user_id)
+    bases = await mgr.list_remote_knowledge_bases(connection_id, owner_user_id=user.id)
     return [cast(dict[str, Any], item) for item in bases]
 
 
@@ -574,10 +544,9 @@ async def get_remote_knowledge_capability(
 ) -> dict[str, Any]:
     """Read-only: peer ``GET /api/knowledge-bases/capability``."""
     mgr = _bridge(server)
-    row = _require_readable(server, connection_id, user)
     return cast(
         dict[str, Any],
-        await mgr.get_remote_knowledge_capability(connection_id, owner_user_id=row.owner_user_id),
+        await mgr.get_remote_knowledge_capability(connection_id, owner_user_id=user.id),
     )
 
 
@@ -592,10 +561,9 @@ async def get_remote_browser_env_status(
 ) -> dict[str, Any]:
     """Read-only: peer ``GET /api/browser/env-status`` for remote chat dock."""
     mgr = _bridge(server)
-    row = _require_readable(server, connection_id, user)
     return cast(
         dict[str, Any],
-        await mgr.get_remote_browser_env_status(connection_id, owner_user_id=row.owner_user_id),
+        await mgr.get_remote_browser_env_status(connection_id, owner_user_id=user.id),
     )
 
 
@@ -610,10 +578,9 @@ async def get_remote_browser_sessions(
 ) -> dict[str, Any]:
     """Read-only: peer ``GET /api/browser/harness-sessions``."""
     mgr = _bridge(server)
-    row = _require_readable(server, connection_id, user)
     return cast(
         dict[str, Any],
-        await mgr.get_remote_browser_sessions(connection_id, owner_user_id=row.owner_user_id),
+        await mgr.get_remote_browser_sessions(connection_id, owner_user_id=user.id),
     )
 
 
@@ -635,12 +602,11 @@ async def post_remote_browser_handoff(
 ) -> dict[str, Any]:
     """Proxy peer ``POST /api/browser/sessions/{id}/handoff``."""
     mgr = _bridge(server)
-    row = _require_readable(server, connection_id, user)
     return cast(
         dict[str, Any],
         await mgr.post_remote_browser_handoff(
             connection_id,
-            owner_user_id=row.owner_user_id,
+            owner_user_id=user.id,
             session_id=session_id,
             body=body.model_dump(),
         ),
@@ -672,7 +638,7 @@ async def bridge_browser_stream_ws(
         await websocket.close(code=1011, reason="bridge not ready")
         return
     try:
-        row = _require_readable(server, connection_id, user)
+        mgr.get_usable(connection_id, user.id)
         mgr.require_session(connection_id)
     except OctopError as exc:
         await websocket.close(code=1011, reason=str(exc.code.value))
@@ -685,6 +651,21 @@ async def bridge_browser_stream_ws(
     except ValueError:
         width, height = 1280, 800
 
+    async with user_socket(
+        websocket, server.app_runtime.gateway.ws_hub, user.id, permission="bridge"
+    ) as socket:
+        await _relay_browser_stream(socket, mgr, connection_id, user.id, listen_only, width, height)
+
+
+async def _relay_browser_stream(
+    websocket: UserWebSocket,
+    mgr: Any,
+    connection_id: str,
+    user_id: int,
+    listen_only: bool,
+    width: int,
+    height: int,
+) -> None:
     await websocket.accept()
     client_messages: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
 
@@ -714,7 +695,7 @@ async def bridge_browser_stream_ws(
     try:
         await mgr.relay_browser_stream(
             connection_id=connection_id,
-            owner_user_id=row.owner_user_id,
+            owner_user_id=user_id,
             listen_only=listen_only,
             width=width,
             height=height,
@@ -722,6 +703,9 @@ async def bridge_browser_stream_ws(
             client_messages=client_messages,
         )
     except OctopError as exc:
+        if exc.code is ErrorCode.BRIDGE_NOT_FOUND:
+            await websocket.close(code=4003, reason=exc.code.value)
+            return
         await send_frame({"type": "error", "message": str(exc)})
         await send_frame({"type": "status", "status": "error"})
     except Exception:
@@ -732,9 +716,6 @@ async def bridge_browser_stream_ws(
         pump_task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await pump_task
-        if websocket.application_state == WebSocketState.CONNECTED:
-            with contextlib.suppress(Exception):
-                await websocket.close()
 
 
 @router.websocket("/bridge/ws")
@@ -766,9 +747,12 @@ async def bridge_inbound_ws(
     if mgr is None:
         await websocket.close(code=1011, reason="bridge not ready")
         return
-    try:
-        await mgr.accept_inbound(websocket=websocket, user=user)
-    except WebSocketDisconnect:
-        pass
-    except Exception:
-        logger.exception("bridge inbound ws error")
+    async with user_socket(
+        websocket, server.app_runtime.gateway.ws_hub, user.id, permission="bridge"
+    ) as socket:
+        try:
+            await mgr.accept_inbound(websocket=socket, user=user)
+        except WebSocketDisconnect:
+            pass
+        except Exception:
+            logger.exception("bridge inbound ws error")

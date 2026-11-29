@@ -186,21 +186,27 @@ This roadmap may shift as the community grows; treat it as indicative only.
 
 ### 1. Install
 
-**macOS / Linux** — one-line installer (recommended):
+For a fresh Colink server, use the same `OCTOP_HOME` for installation,
+initialization, and startup. Set it again when opening a new terminal.
+
+**macOS / Linux** — script installation:
 
 ```bash
+export OCTOP_HOME="$HOME/.colink-server"
 curl -fsSL https://download.octop.cloud/octop/scripts/install.sh | bash
 ```
 
 **Windows (PowerShell)**:
 
 ```powershell
+$env:OCTOP_HOME = Join-Path $HOME '.colink-server'
 irm https://download.octop.cloud/octop/scripts/install.ps1 | iex
 ```
 
 **Windows (cmd)** — download and run, or from a cloned repo:
 
 ```bat
+set "OCTOP_HOME=%USERPROFILE%\.colink-server"
 curl -fsSL https://download.octop.cloud/octop/scripts/install.bat -o install.bat
 install.bat
 ```
@@ -213,10 +219,11 @@ source ~/.zshrc   # Zsh
 source ~/.bashrc  # Bash
 ```
 
-The installer places `octop` on your PATH via `~/.octop/bin`. Optional extras:
+The installer adds the selected directory's `bin` subdirectory to your PATH. Optional extras:
 
 ```bash
 # Download Playwright Chromium for browser automation (skipped if a system Chrome/Chromium is already present)
+export OCTOP_HOME="$HOME/.colink-server"
 curl -fsSL https://download.octop.cloud/octop/scripts/install.sh | bash -s -- --extras browser
 ```
 
@@ -249,15 +256,19 @@ From a source checkout with uv:
 uv sync --locked --extra local-embedding
 ```
 
-### 2. Initialize
+### 2. Initialize a fresh Colink server
+
+For PyPI or source installations, set `OCTOP_HOME` as shown above before initializing.
 
 ```bash
 octop init
 ```
 
-The interactive wizard creates the SQLite database, JWT secret, and first admin account under `~/.octop/`.
+The wizard creates the database and first admin account in the new data directory. If you use PostgreSQL, provision a separate database for the fresh installation.
 
 ### 3. Run
+
+Run these commands in a shell with the same `OCTOP_HOME`. When upgrading an existing Octop installation, keep its original data directory. With no `OCTOP_HOME` set, the legacy default is `~/.octop/`.
 
 ```bash
 # Foreground (API + Web dashboard)
@@ -272,7 +283,9 @@ octop service start
 
 Open **http://127.0.0.1:8088**. With Docker, a valid `OCTOP_DEFAULT_PASSWORD` creates the admin on first boot (credentials in `/data/.octop/credential.txt`); if it is unset or rejected, open the setup wizard (unlock password in `/data/.octop/octop-login.txt`). Interactive `octop init` / the setup wizard asks you to choose a password (≥8 characters, letters and digits).
 
-### Docker (recommended for production)
+### Docker
+
+For a fresh offline Colink server, use the [offline Compose guide](docs/T22-双架构服务端离线容器部署.md#离线导入与首次配置). It defaults to `~/.colink-server`. The standard Compose files below retain the existing Octop default directory. Set `OCTOP_DATA` to a separate directory before using them for a fresh installation.
 
 ```bash
 # Build and start

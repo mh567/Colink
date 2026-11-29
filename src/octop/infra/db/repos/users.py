@@ -308,10 +308,12 @@ class UserRepo:
         return map_rows(rows, UserRow)
 
     def set_disabled(self, user_id: int, disabled: bool) -> None:
+        flag = bool_int(disabled)
         with self._db.transaction() as conn:
             conn.execute(
-                "UPDATE users SET disabled = ? WHERE id = ?",
-                (bool_int(disabled), user_id),
+                "UPDATE users SET disabled = ?, password_version = password_version + "
+                "CASE WHEN disabled = 0 AND ? = 1 THEN 1 ELSE 0 END WHERE id = ?",
+                (flag, flag, user_id),
             )
 
     def set_role(self, user_id: int, role: str) -> None:

@@ -6,11 +6,24 @@ through ``agent.workspace`` backed by ``local_shell`` on the agent dir.
 
 from __future__ import annotations
 
+import asyncio
+import threading
 from io import BytesIO
+from pathlib import Path
 from typing import Any
 
 import pytest
 from docx import Document
+
+from octop.infra.agents.workspace import dir as workspace_dirs
+from tests.support.app import octop_client, write_octop_config
+from tests.support.auth import (
+    auth_header,
+    bootstrap_admin,
+    create_agent,
+    create_user,
+    seed_openai_provider,
+)
 
 # Workspace UI semantics: leading '/' is relative to agent workspace.
 FROM_WORKSPACE = {"from_workspace": "true"}
@@ -132,6 +145,119 @@ async def test_read_missing_file_404(env: Any) -> None:
         headers=auth,
     )
     assert r.status_code == 404
+
+
+@pytest.mark.parametrize(
+    ("route", "parameter"),
+    [("workspace/file", "path"), ("workspace/download", "path"), ("media/preview", "source")],
+)
+async def test_file_routes_keep_service_data_outside_workspace_permissions(
+    env: Any, route: str, parameter: str
+) -> None:
+    c, srv, auth, aid = env
+    # Only the namespace matters; the fixture does not store sensitive content.
+    path = srv.paths.root / "service-test" / "example.png"
+    response = await c.get(
+        f"/api/agents/{aid}/{route}",
+        params={parameter: path.as_posix()},
+        headers=auth,
+    )
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "FORBIDDEN"
+
+
+async def test_workspace_does_not_access_external_sqlite_files(tmp_path: Path) -> None:
+    home = tmp_path / "server"
+    database = tmp_path / "control.sqlite"
+    database.touch()
+    write_octop_config(home, database={"driver": "sqlite", "sqlite_path": str(database)})
+    async with octop_client(home) as (client, server):
+        assert server.services.db.path == database
+        await bootstrap_admin(client, home)
+        auth = await auth_header(client)
+        await seed_openai_provider(client, auth)
+        agent_id = await create_agent(client, auth)
+
+        for suffix in ("", "-wal", "-shm", "-journal"):
+            path = database.with_name(database.name + suffix)
+            response = await client.get(
+                f"/api/agents/{agent_id}/workspace/download",
+                headers=auth,
+                params={"path": str(path)},
+            )
+            assert response.status_code == 403
+
+
+async def test_external_workspace_is_reserved_for_its_owner(env: Any, tmp_path: Path) -> None:
+    client, _, admin, admin_agent = env
+    employee = await create_user(client, admin, username="external_owner")
+    private = tmp_path / "external-workspace"
+    private.mkdir()
+    config = {
+        "workspace_dir": str(private),
+        "providers": ["openai"],
+        "default_model": "openai:gpt-4o",
+    }
+    owner_agent = await create_agent(client, employee, config=config)
+    example = private / "example.txt"
+    example.write_text("test workspace", encoding="utf-8")
+
+    response = await client.get(
+        f"/api/agents/{owner_agent}/workspace/download",
+        headers=employee,
+        params={"path": "example.txt", **FROM_WORKSPACE},
+    )
+    assert response.content == b"test workspace"
+    response = await client.get(
+        f"/api/agents/{admin_agent}/workspace/download",
+        headers=admin,
+        params={"path": str(example)},
+    )
+    assert response.status_code == 403
+    response = await client.post(
+        "/api/agents", headers=admin, json={"name": "second", "config": config}
+    )
+    assert response.status_code == 403
+
+
+@pytest.mark.parametrize("operation", ["create", "update"])
+async def test_account_api_stays_responsive_during_external_workspace_check(
+    env: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, operation: str
+) -> None:
+    client, _, auth, _ = env
+    workspace = tmp_path / "slow-workspace"
+    workspace.mkdir()
+    config = {"workspace_dir": str(workspace), "providers": ["openai"]}
+    if operation == "update":
+        agent_id = await create_agent(client, auth, name="slow", config=config)
+
+    started = threading.Event()
+    release = threading.Event()
+    finished = threading.Event()
+    resolve = workspace_dirs.workspace_dir_from_config
+
+    def slow_resolve(cfg, *, paths, agent_id, ensure=True):
+        if not ensure and (cfg or {}).get("workspace_dir") == str(workspace):
+            started.set()
+            release.wait(timeout=4)
+            finished.set()
+        return resolve(cfg, paths=paths, agent_id=agent_id, ensure=ensure)
+
+    monkeypatch.setattr(workspace_dirs, "workspace_dir_from_config", slow_resolve)
+    if operation == "create":
+        change = client.post("/api/agents", headers=auth, json={"name": "slow", "config": config})
+    else:
+        change = client.patch(f"/api/agents/{agent_id}", headers=auth, json={"config": config})
+    task = asyncio.create_task(change)
+    try:
+        assert await asyncio.to_thread(started.wait, 4)
+        account = await client.get("/api/auth/me", headers=auth)
+        assert account.status_code == 200
+        assert not finished.is_set(), "workspace check blocked the account request"
+    finally:
+        release.set()
+        response = await task
+    assert response.status_code == (201 if operation == "create" else 200), response.text
 
 
 # --- upload + download ------------------------------------------------------

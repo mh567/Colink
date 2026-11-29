@@ -29,9 +29,14 @@ import json
 import os
 import re
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
+from octop.infra.errors import ErrorCode, OctopError
+from octop.infra.utils.host_dirs import is_within_host_path, normalize_host_path
 from octop.infra.utils.paths import PathLayout
+
+if TYPE_CHECKING:
+    from octop.infra.db.repos.agents import AgentRepo
 
 DEFAULT_SYSTEM_FILES_PATH = ".octop"
 SCOPED_WORKSPACE_DIRNAME = "workspaces"
@@ -503,6 +508,46 @@ def workspace_dir_from_config_json(
         parsed = {}
     cfg = parsed if isinstance(parsed, dict) else {}
     return workspace_dir_from_config(cfg, paths=paths, agent_id=agent_id, ensure=ensure)
+
+
+def other_external_workspaces(
+    repo: AgentRepo, *, paths: PathLayout, owner_id: int | None, agent_id: str | None
+) -> tuple[Path, ...]:
+    data_root = normalize_host_path(str(paths.root))
+    roots: set[Path] = set()
+    for row in repo.list_all(include_disabled=True):
+        if row.agent_id == agent_id or (owner_id is not None and row.user_id == owner_id):
+            continue
+        try:
+            directory = workspace_dir_from_config_json(
+                row.config_json, paths=paths, agent_id=row.agent_id, ensure=False
+            )
+            root = normalize_host_path(str(directory))
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise OctopError(ErrorCode.FORBIDDEN, "workspace path not allowed") from exc
+        if not is_within_host_path(root, data_root):
+            roots.add(root)
+    return tuple(roots)
+
+
+def assert_external_workspace_available(
+    config: dict[str, Any],
+    *,
+    repo: AgentRepo,
+    paths: PathLayout,
+    owner_id: int | None,
+    agent_id: str,
+) -> None:
+    try:
+        directory = workspace_dir_from_config(config, paths=paths, agent_id=agent_id, ensure=False)
+        target = normalize_host_path(str(directory))
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise OctopError(ErrorCode.FORBIDDEN, "workspace path not allowed") from exc
+    if is_within_host_path(target, normalize_host_path(str(paths.root))):
+        return
+    for root in other_external_workspaces(repo, paths=paths, owner_id=owner_id, agent_id=agent_id):
+        if is_within_host_path(target, root) or is_within_host_path(root, target):
+            raise OctopError(ErrorCode.FORBIDDEN, "workspace path not allowed")
 
 
 __all__ = [

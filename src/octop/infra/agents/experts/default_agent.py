@@ -1,9 +1,9 @@
 """Bootstrap a first expert for a user.
 
 Used by the setup wizard (pinned ``agent_id=main``), invite redeem, and
-admin user creation. The template defaults to ``general-assistant`` and is
-loaded from the expert market when it is not already in the local catalog.
-A market miss does not fail the caller.
+admin user creation. User onboarding falls back to the bundled ``default``
+when ``general-assistant`` is not in the local catalog. The setup wizard and
+explicit market templates can still fetch their templates on demand.
 """
 
 from __future__ import annotations
@@ -24,6 +24,7 @@ from octop.infra.utils.locale import normalize_locale
 logger = logging.getLogger(__name__)
 
 DEFAULT_EXPERT_ID = "general-assistant"
+BUILTIN_DEFAULT_EXPERT_ID = "default"
 SETUP_DEFAULT_AGENT_ID = "main"
 
 
@@ -78,13 +79,19 @@ async def bootstrap_default_agent(
             "expert template not found",
         )
     loc = normalize_locale(locale)
+    if template_id == BUILTIN_DEFAULT_EXPERT_ID and catalog.is_bundled(template_id):
+        backend: dict[str, Any] = {"type": "filesystem", "virtual_mode": True}
+        if root_dir:
+            backend["root_dir"] = root_dir
+    else:
+        backend = default_home_local_backend(root_dir=root_dir)
     spec = build_create_spec_from_expert(
         expert_id=template_id,
         expert=expert,
         user_id=user_id,
         agent_id=agent_id,
         locale=loc,
-        config_extra={"backend": default_home_local_backend(root_dir=root_dir)},
+        config_extra={"backend": backend},
     )
     row = await registry.create(spec, defer_bootstrap=True)
     await _install_supplements(registry, row)
@@ -155,16 +162,26 @@ async def bootstrap_first_expert(
     agent_id: str | None = None,
     expert_id: str | None = None,
 ) -> Any | None:
-    """Pull *expert_id* from the market when needed, then create the first expert."""
+    """Create the first expert using the local catalog or an explicit market template."""
     if server.app_runtime is None:
         logger.warning("skip default agent bootstrap: app_runtime not ready")
         return None
     template_id = (expert_id or "").strip() or DEFAULT_EXPERT_ID
-    if not await materialize_market_expert(server, template_id):
+    catalog = server.expert_catalog
+    use_builtin_default = (
+        agent_id is None
+        and template_id == DEFAULT_EXPERT_ID
+        and catalog is not None
+        and catalog.get(template_id) is None
+        and catalog.is_bundled(BUILTIN_DEFAULT_EXPERT_ID)
+    )
+    if use_builtin_default:
+        template_id = BUILTIN_DEFAULT_EXPERT_ID
+    elif not await materialize_market_expert(server, template_id):
         return None
     return await bootstrap_default_agent(
         server.app_runtime.agent_registry,
-        server.expert_catalog,
+        catalog,
         user_id=user_id,
         locale=locale,
         agent_id=agent_id,

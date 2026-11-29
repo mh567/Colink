@@ -5,12 +5,16 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager
 from typing import Any
+
+from octop.infra.errors import ErrorCode
 
 logger = logging.getLogger(__name__)
 
 SendFn = Callable[[dict[str, Any]], Awaitable[None]]
+RevokeFn = Callable[[ErrorCode], None]
 
 
 def stamp_thread_id(frame: dict[str, Any], thread_id: str) -> dict[str, Any]:
@@ -38,6 +42,7 @@ class WebSocketHub:
         self._conn_thread: dict[str, str] = {}
         self._user_conns: dict[int, set[str]] = {}
         self._conn_user: dict[str, int] = {}
+        self._user_revokers: dict[int, dict[RevokeFn, str | None]] = {}
         self._active_turns: set[str] = set()
         self._deleting_threads: set[str] = set()
 
@@ -59,6 +64,28 @@ class WebSocketHub:
         self.unsubscribe_connection(connection_id)
         self._unbind_user(connection_id)
         self._connections.pop(connection_id, None)
+
+    @contextmanager
+    def track_user_socket(
+        self, user_id: int, revoke: RevokeFn, *, permission: str | None = None
+    ) -> Iterator[None]:
+        revokers = self._user_revokers.setdefault(user_id, {})
+        revokers[revoke] = permission
+        try:
+            yield
+        finally:
+            del revokers[revoke]
+            if not revokers:
+                del self._user_revokers[user_id]
+
+    def revoke_user_sockets(self, user_id: int, *, reason: ErrorCode) -> None:
+        for revoke in self._user_revokers.get(user_id, {}):
+            revoke(reason)
+
+    def revoke_unauthorized_sockets(self, user_id: int, *, may_use: Callable[[str], bool]) -> None:
+        for revoke, permission in self._user_revokers.get(user_id, {}).items():
+            if permission is not None and not may_use(permission):
+                revoke(ErrorCode.FORBIDDEN)
 
     def _unbind_user(self, connection_id: str) -> None:
         user_id = self._conn_user.pop(connection_id, None)

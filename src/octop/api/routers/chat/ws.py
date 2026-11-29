@@ -16,18 +16,20 @@ from starlette.websockets import WebSocketState
 from octop.api.common.agent import assert_agent_access
 from octop.api.deps import resolve_user_from_token
 from octop.api.routers.chat.models import UserTurnWsFrame
-from octop.api.routers.chat.sse import json_chunk_default
 from octop.api.routers.chat.turn import (
     build_dashboard_inbound,
     prepare_dashboard_turn,
     turn_has_content,
 )
+from octop.api.routers.chat.ws_connection import dashboard_socket
 from octop.infra.agents.teams.team_manager import subscribe_with_member_catchup
 from octop.infra.bridge.ids import parse_bridge_agent_id
-from octop.infra.errors import OctopError
+from octop.infra.errors import ErrorCode, OctopError
 from octop.infra.gateway.steer import SteerAdmitOk, SteerAdmitReject, SteerCoordinator
 from octop.infra.gateway.steer.types import preview_text
 from octop.infra.gateway.ws import WS_CHANNEL_ID
+from octop.infra.gateway.ws.ws_hub import SendFn
+from octop.infra.utils.locale import resolve_locale, resolve_request_locale
 
 logger = logging.getLogger(__name__)
 
@@ -52,11 +54,30 @@ async def dashboard_chat_ws(
         await websocket.close(code=4001, reason=f"auth: {exc.code.value}")
         return
 
-    bridge_ref = parse_bridge_agent_id(agent_id)
-    if bridge_ref is not None:
-        await _bridge_chat_ws(websocket, server=server, user=user, ref=bridge_ref)
+    runtime = server.app_runtime
+    if runtime is None:
+        await websocket.close(code=1011, reason="server not ready")
         return
+    async with dashboard_socket(websocket, runtime.gateway.ws_hub, user.id) as send_frame:
+        bridge_ref = parse_bridge_agent_id(agent_id)
+        if bridge_ref is not None:
+            await _bridge_chat_ws(
+                websocket, server=server, user=user, ref=bridge_ref, send_frame=send_frame
+            )
+        else:
+            await _local_chat_ws(
+                websocket, server=server, user=user, agent_id=agent_id, send_frame=send_frame
+            )
 
+
+async def _local_chat_ws(
+    websocket: WebSocket,
+    *,
+    server: Any,
+    user: Any,
+    agent_id: str,
+    send_frame: SendFn,
+) -> None:
     assert server.app_runtime is not None  # noqa: S101
     gateway = server.app_runtime.gateway
     hub = gateway.ws_hub
@@ -68,22 +89,12 @@ async def dashboard_chat_ws(
     try:
         assert_agent_access(server, agent_id, user)
     except OctopError as exc:
-        from octop.infra.errors import ErrorCode  # noqa: PLC0415
-
         code = 4003 if exc.code == ErrorCode.FORBIDDEN else 4404
         await websocket.close(code=code, reason=str(exc.code.value))
         return
 
     connection_id = uuid.uuid4().hex
     await websocket.accept()
-
-    async def send_frame(frame: dict[str, Any]) -> None:
-        if websocket.application_state != WebSocketState.CONNECTED:
-            return
-        await websocket.send_text(
-            json.dumps(frame, ensure_ascii=False, default=json_chunk_default),
-        )
-
     hub.register(connection_id, send_frame)
 
     try:
@@ -259,9 +270,6 @@ async def dashboard_chat_ws(
         # Disconnect must not cancel an in-flight turn — clients may reconnect and
         # subscribe to continue receiving subsequent chunks (weak stream resume).
         hub.unregister(connection_id)
-        if websocket.application_state == WebSocketState.CONNECTED:
-            with contextlib.suppress(Exception):
-                await websocket.close()
 
 
 async def _bridge_chat_ws(
@@ -270,6 +278,7 @@ async def _bridge_chat_ws(
     server: Any,
     user: Any,
     ref: Any,
+    send_frame: SendFn,
 ) -> None:
     """Relay dashboard chat frames to a remote agent over Bridge WS."""
     rt = server.app_runtime
@@ -286,19 +295,19 @@ async def _bridge_chat_ws(
 
     await websocket.accept()
 
-    async def send_frame(frame: dict[str, Any]) -> None:
-        if websocket.application_state != WebSocketState.CONNECTED:
-            return
-        await websocket.send_text(
-            json.dumps(frame, ensure_ascii=False, default=json_chunk_default),
-        )
-
     listen_task: asyncio.Task[None] | None = None
     listen_thread_id = ""
     turn_tasks: set[asyncio.Task[None]] = set()
     host_turn_task: asyncio.Task[None] | None = None
     host_turn_ended = False
     last_thread_id = ""
+    locale = resolve_locale(user_locale=user.locale, explicit=resolve_request_locale(websocket))
+
+    async def send_bridge_error(exc: OctopError) -> None:
+        message = (
+            exc.localized_message(locale) if exc.code is ErrorCode.BRIDGE_NOT_FOUND else str(exc)
+        )
+        await send_frame({"type": "error", "code": exc.code.value, "message": message})
 
     async def stop_listen() -> None:
         nonlocal listen_task
@@ -307,8 +316,7 @@ async def _bridge_chat_ws(
         if task is None or task.done():
             return
         task.cancel()
-        with contextlib.suppress(asyncio.CancelledError, Exception):
-            await task
+        await asyncio.gather(task, return_exceptions=True)
 
     def start_listen(thread_id: str) -> None:
         nonlocal listen_task, listen_thread_id
@@ -330,6 +338,11 @@ async def _bridge_chat_ws(
                 )
             except asyncio.CancelledError:
                 raise
+            except OctopError as exc:
+                if exc.code is ErrorCode.BRIDGE_NOT_FOUND:
+                    await send_bridge_error(exc)
+                else:
+                    logger.exception("bridge chat listen failed")
             except Exception:
                 logger.exception("bridge chat listen failed")
 
@@ -380,7 +393,7 @@ async def _bridge_chat_ws(
         except asyncio.CancelledError:
             raise
         except OctopError as exc:
-            await send_frame({"type": "error", "message": str(exc)})
+            await send_bridge_error(exc)
             await send_frame({"type": "done"})
         except Exception:
             logger.exception("bridge chat relay failed")
@@ -417,8 +430,7 @@ async def _bridge_chat_ws(
             return
         host_turn_task = None
         task.cancel()
-        with contextlib.suppress(asyncio.CancelledError, Exception):
-            await task
+        await asyncio.gather(task, return_exceptions=True)
 
     try:
         while websocket.application_state == WebSocketState.CONNECTED:
@@ -508,16 +520,12 @@ async def _bridge_chat_ws(
     except WebSocketDisconnect:
         pass
     finally:
-        await stop_listen()
         pending = list(turn_tasks)
+        if listen_task is not None:
+            pending.append(listen_task)
         for task in pending:
             task.cancel()
-        for task in pending:
-            with contextlib.suppress(asyncio.CancelledError, Exception):
-                await task
-        if websocket.application_state == WebSocketState.CONNECTED:
-            with contextlib.suppress(Exception):
-                await websocket.close()
+        await asyncio.gather(*pending, return_exceptions=True)
 
 
 def _steer_blocks_from_turn(turn: Any) -> list[dict[str, Any]]:

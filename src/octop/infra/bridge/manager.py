@@ -1171,18 +1171,18 @@ class BridgeManager:
             on_browser_frame=lambda p: self._handle_inbound_browser(connection_id, p),
             close_transport=close_transport,
         )
-        await self._register_session(connection_id, session)
-        session.start_heartbeat()
-        await session.send_json(
-            {
-                "type": "hello_ack",
-                "protocol_version": PROTOCOL_VERSION,
-                "connection_id": connection_id,
-                "peer_username": user.username,
-                "features": list(ADVERTISED_BRIDGE_FEATURES),
-            }
-        )
         try:
+            await self._register_session(connection_id, session)
+            session.start_heartbeat()
+            await session.send_json(
+                {
+                    "type": "hello_ack",
+                    "protocol_version": PROTOCOL_VERSION,
+                    "connection_id": connection_id,
+                    "peer_username": user.username,
+                    "features": list(ADVERTISED_BRIDGE_FEATURES),
+                }
+            )
             while True:
                 message = await websocket.receive_text()
                 await session.handle_message(message)
@@ -1379,7 +1379,7 @@ class BridgeManager:
     async def list_remote_agents(
         self, connection_id: str, *, owner_user_id: int
     ) -> list[dict[str, Any]]:
-        row = self.get_owned(connection_id, owner_user_id)
+        row = self.get_usable(connection_id, owner_user_id)
         resp = await self.tunnel_http(
             connection_id=connection_id,
             owner_user_id=owner_user_id,
@@ -2149,7 +2149,8 @@ class BridgeManager:
         """Send turn.start to peer and forward turn.chunk frames to ``on_frame``."""
         import uuid
 
-        self.get_usable(connection_id, owner_user_id)
+        row = self.get_usable(connection_id, owner_user_id)
+        shared_viewer = row.owner_user_id != owner_user_id
         sess = await self._require_live_session(connection_id)
         request_id = uuid.uuid4().hex
         queue = await self.open_turn_waiter(request_id)
@@ -2172,6 +2173,8 @@ class BridgeManager:
                     if saw_turn_ended:
                         continue
                     raise
+                if shared_viewer:
+                    await asyncio.to_thread(self.get_usable, connection_id, owner_user_id)
                 msg_type = str(msg.get("type") or "")
                 if msg_type == "turn.chunk":
                     frame = msg.get("frame")
@@ -2200,7 +2203,7 @@ class BridgeManager:
                     if not saw_turn_ended:
                         await on_frame({"type": "turn.ended"})
                     return
-        except asyncio.CancelledError:
+        except (asyncio.CancelledError, OctopError):
             if not sess.closed:
                 with suppress(Exception):
                     await sess.send_json({"type": "turn.unlisten", "request_id": request_id})
@@ -2226,7 +2229,8 @@ class BridgeManager:
         tid = (thread_id or "").strip()
         if not tid:
             return
-        self.get_usable(connection_id, owner_user_id)
+        row = self.get_usable(connection_id, owner_user_id)
+        shared_viewer = row.owner_user_id != owner_user_id
         sess = await self._require_live_session(connection_id)
         request_id = uuid.uuid4().hex
         queue = await self.open_turn_waiter(request_id)
@@ -2244,6 +2248,8 @@ class BridgeManager:
                     msg = await sess.next_queue_item(queue, timeout=600.0)
                 except TimeoutError:
                     continue
+                if shared_viewer:
+                    await asyncio.to_thread(self.get_usable, connection_id, owner_user_id)
                 msg_type = str(msg.get("type") or "")
                 if msg_type == "turn.chunk":
                     frame = msg.get("frame")
@@ -2265,7 +2271,7 @@ class BridgeManager:
                     return
                 elif msg_type == "turn.end":
                     return
-        except asyncio.CancelledError:
+        except (asyncio.CancelledError, OctopError):
             if not sess.closed:
                 with suppress(Exception):
                     await sess.send_json({"type": "turn.unlisten", "request_id": request_id})
@@ -2528,7 +2534,9 @@ class BridgeManager:
         """Relay dashboard browser WS traffic to the peer harness."""
         import uuid
 
-        self.get_usable(connection_id, owner_user_id)
+        row = self.get_usable(connection_id, owner_user_id)
+        shared_viewer = row.owner_user_id != owner_user_id
+        listen_only = listen_only or shared_viewer
         sess = await self._require_live_session(connection_id)
         request_id = uuid.uuid4().hex
         queue = await self.open_browser_waiter(request_id)
@@ -2543,6 +2551,8 @@ class BridgeManager:
                     return
                 if msg.get("type") == "start":
                     # Already sent in browser.start; ignore duplicate.
+                    continue
+                if listen_only and msg.get("type") != "stop":
                     continue
                 await sess.send_json(
                     {
@@ -2561,6 +2571,8 @@ class BridgeManager:
                 await on_frame({"type": "error", "message": "expected start message"})
                 return
 
+            if shared_viewer:
+                self.get_usable(connection_id, owner_user_id)
             await sess.send_json(
                 {
                     "type": "browser.start",
@@ -2568,7 +2580,7 @@ class BridgeManager:
                     "listen_only": listen_only,
                     "width": width,
                     "height": height,
-                    "start": first,
+                    "start": {"type": "start"} if listen_only else first,
                 }
             )
             forward_task = asyncio.create_task(forward_client())
@@ -2578,9 +2590,16 @@ class BridgeManager:
                 msg_type = str(msg.get("type") or "")
                 if msg_type == "browser.server":
                     frame = msg.get("frame")
-                    if isinstance(frame, dict):
-                        await on_frame(frame)
+                    if not isinstance(frame, dict) or (
+                        listen_only and frame.get("type") == "frame"
+                    ):
+                        continue
+                    if shared_viewer:
+                        self.get_usable(connection_id, owner_user_id)
+                    await on_frame(frame)
                 elif msg_type == "browser.error":
+                    if shared_viewer:
+                        self.get_usable(connection_id, owner_user_id)
                     await on_frame(
                         {
                             "type": "error",

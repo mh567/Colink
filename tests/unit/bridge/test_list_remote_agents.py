@@ -47,7 +47,7 @@ def _mgr() -> BridgeManager:
 @pytest.mark.asyncio
 async def test_list_remote_agents_rewrites_team_member_ids() -> None:
     mgr = _mgr()
-    mgr.get_owned = MagicMock(return_value=_row())  # type: ignore[method-assign]
+    mgr.get_usable = MagicMock(return_value=_row())  # type: ignore[method-assign]
 
     class Resp:
         status_code = 200
@@ -84,7 +84,7 @@ async def test_list_remote_agents_rewrites_team_member_ids() -> None:
 @pytest.mark.asyncio
 async def test_list_remote_agents_keeps_peer_ownership() -> None:
     mgr = _mgr()
-    mgr.get_owned = MagicMock(return_value=_row())  # type: ignore[method-assign]
+    mgr.get_usable = MagicMock(return_value=_row())  # type: ignore[method-assign]
 
     class Resp:
         status_code = 200
@@ -120,7 +120,7 @@ async def test_list_remote_agents_keeps_peer_ownership() -> None:
 @pytest.mark.asyncio
 async def test_list_remote_agents_keeps_peer_runtime_state() -> None:
     mgr = _mgr()
-    mgr.get_owned = MagicMock(return_value=_row())  # type: ignore[method-assign]
+    mgr.get_usable = MagicMock(return_value=_row())  # type: ignore[method-assign]
 
     class Resp:
         status_code = 200

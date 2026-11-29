@@ -8,6 +8,8 @@ import httpx
 import pytest
 
 from octop.infra.gateway.threads import ThreadRegistry
+from octop.infra.users.groups import RESOURCE_EXPERT
+from tests.support.auth import resolve_user_id
 
 
 def _rpc(
@@ -17,6 +19,65 @@ def _rpc(
     if params is not None:
         body["params"] = params
     return body
+
+
+@pytest.mark.parametrize(
+    ("shared", "admin_in_group", "visible"),
+    [(False, False, False), (True, False, False), (True, True, True)],
+    ids=["private", "ungranted-group", "granted-group"],
+)
+async def test_agent_mcp_admin_requires_expert_access(
+    env_admin_alice: tuple[httpx.AsyncClient, Any, dict[str, str], dict[str, str]],
+    shared: bool,
+    admin_in_group: bool,
+    visible: bool,
+) -> None:
+    client, server, admin_auth, owner_auth = env_admin_alice
+    created = await client.post(
+        "/api/agents/from-expert/default", headers=owner_auth, json={"name": "Employee Expert"}
+    )
+    assert created.status_code == 201, created.text
+    expert_id = created.json()["agent_id"]
+    runtime_agent = server.app_runtime.agent_registry.get_agent(expert_id)
+    runtime_agent.chunks = [{"type": "token", "content": "hello"}]
+    if shared:
+        repos = server.services.repos
+        group_id = repos.user_group_repo.create(
+            name="MCP expert audience", description=None
+        ).user_group_id
+        repos.agent_repo.set_shared(expert_id, True)
+        repos.resource_group_grant_repo.replace(RESOURCE_EXPERT, expert_id, [group_id])
+        if admin_in_group:
+            admin_id = await resolve_user_id(client, admin_auth, "admin")
+            repos.user_group_member_repo.add(group_id, admin_id)
+
+    for auth, allowed in ((owner_auth, True), (admin_auth, visible)):
+        listed = await client.post(
+            "/api/mcp/agents",
+            headers=auth,
+            json=_rpc("tools/call", params={"name": "list_octop_experts", "arguments": {}}),
+        )
+        experts = listed.json()["result"]["structuredContent"]["experts"]
+        called = await client.post(
+            "/api/mcp/agents",
+            headers=auth,
+            json=_rpc(
+                "tools/call",
+                params={
+                    "name": "call_octop_expert",
+                    "arguments": {"expert_id": expert_id, "message": "hello"},
+                },
+            ),
+        )
+        result = called.json()["result"]
+        assert (any(item["expert_id"] == expert_id for item in experts), not result["isError"]) == (
+            allowed,
+            allowed,
+        )
+        if allowed:
+            assert result["structuredContent"]["response"] == "hello"
+        else:
+            assert result["structuredContent"]["error"] == "expert is not accessible"
 
 
 @pytest.mark.asyncio

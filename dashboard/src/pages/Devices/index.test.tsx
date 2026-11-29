@@ -2,7 +2,7 @@ import { Suspense, useState } from "react";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
 import type { OctopUser } from "../../api/modules/auth";
 import {
   CurrentUserProvider,
@@ -11,6 +11,7 @@ import {
 import { routeConfigs } from "../../routes";
 import AuthGuard from "../../components/AuthGuard";
 import { applyRenewedAccessToken, getAuthToken } from "../../api/request";
+import DevicesPage from "./index";
 
 vi.mock("../../i18n", () => ({ default: { language: "zh" } }));
 vi.mock("../../utils/locale", () => ({
@@ -54,9 +55,7 @@ const getStyle = window.getComputedStyle.bind(window);
 function renderPage(user = employee) {
   return render(
     <CurrentUserProvider user={user} setUser={vi.fn()}>
-      <Suspense fallback={<div>加载中</div>}>
-        {routeConfigs.find((route) => route.path === "/devices")?.element}
-      </Suspense>
+      <DevicesPage />
     </CurrentUserProvider>,
   );
 }
@@ -74,8 +73,60 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+function renderDeviceRoute(path: string) {
+  return render(
+    <CurrentUserProvider user={employee} setUser={vi.fn()}>
+      <MemoryRouter initialEntries={[path]}>
+        <Suspense fallback={null}>
+          <Routes>
+            <Route
+              path={path}
+              element={
+                routeConfigs.find((route) => route.path === path)?.element
+              }
+            />
+            <Route path="/chat" element={<h1>统一对话</h1>} />
+          </Routes>
+        </Suspense>
+      </MemoryRouter>
+    </CurrentUserProvider>,
+  );
+}
+
 describe("设备页", () => {
-  it("普通用户查看本人设备，浏览器说明桌面客户端要求并真实显示刷新失败", async () => {
+  const deviceRoutes = [
+    ["/devices", "我的设备"],
+    ["/devices/tasks", "nav.localTasks"],
+    ["/files", "nav.files"],
+  ];
+
+  it.each(deviceRoutes)("旧 Wails 客户端可打开 %s", async (path, heading) => {
+    vi.stubGlobal("_wails", { invoke: vi.fn() });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        if (input === "/api/settings/timezone")
+          return json({ timezone: "Asia/Shanghai" });
+        if (input === "/api/devices") return json([]);
+        throw new Error(`Unexpected HTTP request: ${input}`);
+      }),
+    );
+    renderDeviceRoute(path);
+    expect(await screen.findByRole("heading", { name: heading })).toBeVisible();
+  });
+
+  describe.each(["Web", "Electron"])("%s", (shell) => {
+    it.each(deviceRoutes)("打开旧地址 %s 时回到对话", async (path) => {
+      if (shell === "Electron")
+        vi.stubGlobal("colinkDesktop", { localFiles: {} });
+      renderDeviceRoute(path);
+      expect(
+        await screen.findByRole("heading", { name: "统一对话" }),
+      ).toBeVisible();
+    });
+  });
+
+  it("旧设备组件在无原生桥时提示使用桌面客户端并显示刷新失败", async () => {
     let fail = false;
     const fetcher = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);

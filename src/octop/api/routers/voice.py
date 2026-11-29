@@ -23,6 +23,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from starlette.websockets import WebSocketState
 
+from octop.api.common.user_socket import UserWebSocket, user_socket
 from octop.api.deps import (
     current_user,
     get_server,
@@ -186,7 +187,7 @@ async def synthesize_speech(
     return StreamingResponse(_stream(), media_type=mgr.media_type(body.provider))
 
 
-async def _ws_send_json(websocket: WebSocket, payload: dict[str, Any]) -> None:
+async def _ws_send_json(websocket: UserWebSocket, payload: dict[str, Any]) -> None:
     if websocket.application_state != WebSocketState.CONNECTED:
         return
     with contextlib.suppress(WebSocketDisconnect, RuntimeError):
@@ -194,7 +195,7 @@ async def _ws_send_json(websocket: WebSocket, payload: dict[str, Any]) -> None:
 
 
 async def _ws_error(
-    websocket: WebSocket,
+    websocket: UserWebSocket,
     code: ErrorCode,
     locale: Locale,
     *,
@@ -225,7 +226,7 @@ def _is_end_frame(raw: str) -> bool:
 
 
 async def _pump_events(
-    session: realtime.TencentRealtimeSession, websocket: WebSocket, locale: Locale
+    session: realtime.TencentRealtimeSession, websocket: UserWebSocket, locale: Locale
 ) -> None:
     """Forward upstream recognition events to the browser until the stream ends."""
     async for event in session.events():
@@ -270,14 +271,18 @@ async def stream_transcription(
         await websocket.close(code=4001, reason="missing token")
         return
     try:
-        resolve_user_from_token(server, token)
+        user = resolve_user_from_token(server, token)
     except OctopError as exc:
         await websocket.close(code=4001, reason=f"auth failed: {exc.code.value}")
         return
 
-    await websocket.accept()
     lang = normalize_locale(locale) if locale else resolve_request_locale(websocket)
+    async with user_socket(websocket, server.app_runtime.gateway.ws_hub, user.id) as socket:
+        await _stream_transcription(socket, server, lang)
 
+
+async def _stream_transcription(websocket: UserWebSocket, server: Any, lang: Locale) -> None:
+    await websocket.accept()
     config = _voice_manager(server).realtime_stt_config()
     if config is None:
         await _ws_error(websocket, ErrorCode.VOICE_REALTIME_UNAVAILABLE, lang)
@@ -327,9 +332,6 @@ async def stream_transcription(
             with contextlib.suppress(asyncio.CancelledError):
                 await reader
         await session.close()
-        if websocket.application_state == WebSocketState.CONNECTED:
-            with contextlib.suppress(RuntimeError, WebSocketDisconnect):
-                await websocket.close()
 
 
 @admin_router.get("")

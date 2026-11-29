@@ -63,6 +63,47 @@ function session(id: string): Session {
   };
 }
 
+it("does not reopen an existing conversation when the route requests a new chat", async () => {
+  navigateMock.mockClear();
+  rebindMock.mockClear();
+  const sessions = [session("thr_previous")];
+  const loadHistory = vi.fn();
+  const clearMessages = vi.fn();
+  renderHook(
+    () =>
+      useChatNavigation({
+        routeAgentId: undefined,
+        threadId: undefined,
+        resolvedAgentId: "agent-a",
+        activeThreadId: null,
+        sessions,
+        sessionsLoading: false,
+        prefillInputRef: { current: "" },
+        loadHistory,
+        clearMessages,
+        ensureThreadInList: vi.fn().mockResolvedValue("found"),
+        fetchSessions: vi.fn().mockResolvedValue(sessions),
+        refreshAgents: vi.fn().mockResolvedValue(undefined),
+      }),
+    {
+      wrapper: ({ children }) => (
+        <MemoryRouter
+          initialEntries={[{ pathname: "/chat", state: { newChat: true } }]}
+        >
+          {children}
+        </MemoryRouter>
+      ),
+    },
+  );
+
+  await waitFor(() => expect(clearMessages).toHaveBeenCalled());
+  expect(navigateMock.mock.calls).toEqual([
+    ["/chat", { replace: true, state: null }],
+  ]);
+  expect(rebindMock).not.toHaveBeenCalled();
+  expect(loadHistory).not.toHaveBeenCalled();
+});
+
 describe("useChatNavigation stale thread", () => {
   beforeEach(() => {
     navigateMock.mockReset();

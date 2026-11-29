@@ -1,16 +1,13 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, expect, it, vi } from "vitest";
-import { MemoryRouter } from "react-router-dom";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
 import LocalExpertsPanel from "./LocalExpertsPanel";
 import { localExpertsApi } from "../../../api/modules/localExperts";
 
 vi.mock("../../../utils/saveBlobAsFile", () => ({ saveBlobAsFile: vi.fn() }));
 
-const identity = vi.hoisted(() => ({ role: "user", desktop: false }));
-vi.mock("../../../utils/desktopChrome", () => ({
-  isDesktopShell: () => identity.desktop,
-}));
+const identity = vi.hoisted(() => ({ role: "user" }));
 vi.mock("../../../utils/copyText", () => ({ copyText: vi.fn() }));
 vi.mock("../../../hooks/useCurrentUser", () => ({
   useCurrentUser: () => identity,
@@ -31,7 +28,6 @@ vi.mock("../../../api/modules/localExperts", () => ({
 beforeEach(() => {
   vi.clearAllMocks();
   identity.role = "user";
-  identity.desktop = false;
   vi.mocked(localExpertsApi.list).mockResolvedValue([]);
   vi.mocked(localExpertsApi.releases).mockResolvedValue([]);
   vi.mocked(localExpertsApi.resources).mockResolvedValue({
@@ -41,6 +37,47 @@ beforeEach(() => {
     knowledge_bases: [],
   });
 });
+
+afterEach(() => vi.unstubAllGlobals());
+
+it("opens the local tasks page from the private experts panel in Wails", async () => {
+  vi.stubGlobal("_wails", { invoke: vi.fn() });
+  render(
+    <MemoryRouter initialEntries={["/experts"]}>
+      <Routes>
+        <Route path="/experts" element={<LocalExpertsPanel />} />
+        <Route path="/devices/tasks" element={<h1>本机任务</h1>} />
+        <Route path="/devices" element={<h1>我的设备</h1>} />
+      </Routes>
+    </MemoryRouter>,
+  );
+  await userEvent
+    .setup()
+    .click(screen.getByRole("button", { name: "前往本机任务" }));
+  expect(screen.getByRole("heading", { name: "本机任务" })).toBeVisible();
+});
+
+it.each(["Web", "Electron"])(
+  "hides the Wails task shortcut in %s",
+  async (shell) => {
+    if (shell === "Electron")
+      vi.stubGlobal("colinkDesktop", { localFiles: {} });
+    render(
+      <MemoryRouter>
+        <LocalExpertsPanel />
+      </MemoryRouter>,
+    );
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "新建私人专家" }),
+      ).toBeEnabled(),
+    );
+    expect(
+      screen.queryByRole("button", { name: "前往本机任务" }),
+    ).not.toBeInTheDocument();
+  },
+);
+
 it("creates a private expert with selected resources and no publishing control for employees", async () => {
   render(
     <MemoryRouter>
@@ -207,7 +244,7 @@ it("exports only through the checked package endpoint and the existing download 
 });
 
 it("offers complete JSON for desktop export and reports clipboard failure", async () => {
-  identity.desktop = true;
+  vi.stubGlobal("_wails", { invoke: vi.fn() });
   const { saveBlobAsFile } = await import("../../../utils/saveBlobAsFile");
   const { copyText } = await import("../../../utils/copyText");
   vi.mocked(copyText).mockResolvedValue(false);

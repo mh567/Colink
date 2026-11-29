@@ -17,9 +17,11 @@ from octop.infra.auth.tokens import (
     decode_token,
     sign_token,
     token_mfa_version,
+    token_password_version,
     token_purpose,
 )
 from octop.infra.db.repos.auth_challenges import KIND_MFA, KIND_WEBAUTHN_ASSERT
+from octop.infra.db.repos.users import UserRow
 from octop.infra.db.services import SharedServices
 from octop.infra.errors import ErrorCode, OctopError
 from octop.infra.users.identity import User
@@ -85,10 +87,12 @@ class MfaService:
 
     # --- access / mfa tokens ----------------------------------------------
 
-    def mint_access_token(self, user: User) -> tuple[str, int]:
+    def mint_access_token(self, user: User, *, account: UserRow | None = None) -> tuple[str, int]:
         secret = self._s.secret_repo.get("jwt")
         if secret is None:
             raise OctopError(ErrorCode.INTERNAL_ERROR, "jwt secret missing")
+        if account is None:
+            account = self._s.user_repo.get(user.id)
         ttl = int(self._s.config.access_token_ttl_seconds)
         token = sign_token(
             secret,
@@ -97,8 +101,8 @@ class MfaService:
             role=user.role,
             purpose=PURPOSE_ACCESS,
             ttl_seconds=ttl,
-            mfa_version=self._mfa_version(user.id),
-            password_version=self._password_version(user.id),
+            mfa_version=account.mfa_version if account is not None else 0,
+            password_version=account.password_version if account is not None else 0,
         )
         return token, ttl
 
@@ -107,7 +111,7 @@ class MfaService:
         secret = self._s.secret_repo.get("jwt")
         if secret is None:
             raise OctopError(ErrorCode.INTERNAL_ERROR, "jwt secret missing")
-        version = self._mfa_version(user.id)
+        account = self._require_active_account(user.id)
         token = sign_token(
             secret,
             sub=user.id,
@@ -115,7 +119,8 @@ class MfaService:
             role=user.role,
             purpose=PURPOSE_MFA,
             ttl_seconds=MFA_TOKEN_TTL_SECONDS,
-            mfa_version=version,
+            mfa_version=account.mfa_version,
+            password_version=account.password_version,
             amr=amr,
         )
         payload = decode_token(secret, token)
@@ -155,12 +160,7 @@ class MfaService:
         user_id = int(payload["sub"])
         jti = str(payload.get("jti") or "")
         self._raise_if_mfa_locked(user_id)
-        claim_version = token_mfa_version(payload)
-        current = self._mfa_version(user_id)
-        if claim_version != current:
-            if jti:
-                self._s.auth_challenge_repo.burn_jti(jti)
-            raise OctopError(ErrorCode.MFA_INVALID, "MFA challenge stale")
+        self._require_mfa_account(user_id, jti, payload)
         row = self._s.auth_challenge_repo.get_by_jti(jti) if jti else None
         if (
             row is None
@@ -171,6 +171,23 @@ class MfaService:
         ):
             raise OctopError(ErrorCode.MFA_INVALID, "invalid MFA challenge")
         return user_id, jti, row
+
+    def _require_active_account(self, user_id: int) -> UserRow:
+        account = self._s.user_repo.get(user_id)
+        if account is None or account.disabled:
+            raise OctopError(ErrorCode.USER_DISABLED, "user not active")
+        return account
+
+    def _require_mfa_account(self, user_id: int, jti: str, payload: dict[str, Any]) -> UserRow:
+        account = self._require_active_account(user_id)
+        if (
+            token_mfa_version(payload) != account.mfa_version
+            or token_password_version(payload) != account.password_version
+        ):
+            if jti:
+                self._s.auth_challenge_repo.burn_jti(jti)
+            raise OctopError(ErrorCode.MFA_INVALID, "MFA challenge stale")
+        return account
 
     def _fail_mfa(self, user_id: int, challenge_id: int, *, actor: str) -> None:
         updated = self._s.auth_challenge_repo.increment_attempts(
@@ -243,8 +260,9 @@ class MfaService:
         consumed = self._s.auth_challenge_repo.try_consume_jti(jti)
         if consumed is None:
             raise OctopError(ErrorCode.MFA_INVALID, "invalid MFA challenge")
+        account = self._require_mfa_account(user_id, jti, payload)
         self._s.user_repo.clear_mfa_throttle(user_id)
-        token, ttl = self.mint_access_token(user)
+        token, ttl = self.mint_access_token(user, account=account)
         return {
             "access_token": token,
             "token_type": "Bearer",
@@ -502,10 +520,6 @@ class MfaService:
     def _mfa_version(self, user_id: int) -> int:
         row = self._s.user_repo.get(user_id)
         return int(row.mfa_version) if row is not None else 0
-
-    def _password_version(self, user_id: int) -> int:
-        row = self._s.user_repo.get(user_id)
-        return int(row.password_version) if row is not None else 0
 
     def _raise_if_mfa_locked(self, user_id: int) -> None:
         retry = self._s.user_repo.mfa_retry_after(user_id)

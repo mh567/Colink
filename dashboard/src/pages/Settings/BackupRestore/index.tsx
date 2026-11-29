@@ -21,7 +21,6 @@ import type { ColumnsType } from "antd/es/table";
 import {
   Archive,
   CalendarClock,
-  Download,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -40,7 +39,6 @@ import { useServiceRestartContext } from "../../../context/ServiceRestartContext
 import { useIsMobile } from "../../../hooks/useIsMobile";
 import { useServerTimezone } from "../../../hooks/useServerTimezone";
 import { apiErrorMessage } from "../../../utils/apiError";
-import { saveBlobAsFile } from "../../../utils/saveBlobAsFile";
 import { formatServerIsoDateTime } from "../../../utils/formatMessageTime";
 import { TabPanelHeader } from "../AdvancedSettings/TabPanelHeader";
 import styles from "./index.module.less";
@@ -54,10 +52,6 @@ const PRESET_SCHEDULES = new Set([
   SCHEDULE_WEEKLY,
   SCHEDULE_12H,
 ]);
-
-function triggerDownload(blob: Blob, filename: string) {
-  return saveBlobAsFile(blob, filename);
-}
 
 function BackupContentsTags({ row }: { row: BackupFileItem }) {
   const { t } = useTranslation();
@@ -89,22 +83,18 @@ function parseIntervalSeconds(spec: string): number | null {
 
 interface BackupFileCardProps {
   row: BackupFileItem;
-  downloading: boolean;
   restoringThis: boolean;
   busy: boolean;
   timeZone: string;
-  onDownload: (row: BackupFileItem) => void;
   onRestore: (row: BackupFileItem) => void;
   onDelete: (row: BackupFileItem) => void;
 }
 
 function BackupFileCard({
   row,
-  downloading,
   restoringThis,
   busy,
   timeZone,
-  onDownload,
   onRestore,
   onDelete,
 }: BackupFileCardProps) {
@@ -128,15 +118,6 @@ function BackupFileCard({
       </div>
       <BackupContentsTags row={row} />
       <div className={styles.backupCardActions}>
-        <Button
-          size="small"
-          icon={<Download size={14} />}
-          loading={downloading}
-          disabled={busy}
-          onClick={() => void onDownload(row)}
-        >
-          {t("common.download")}
-        </Button>
         <Button
           size="small"
           icon={<RotateCcw size={14} />}
@@ -197,8 +178,6 @@ export default function BackupRestorePanel() {
   const [pendingRestore, setPendingRestore] = useState<BackupFileItem | null>(
     null,
   );
-  const [downloading, setDownloading] = useState<string | null>(null);
-
   const [autoEnabled, setAutoEnabled] = useState(false);
   const [autoSchedule, setAutoSchedule] = useState(SCHEDULE_DAILY);
   const [schedulePreset, setSchedulePreset] = useState<string>(SCHEDULE_DAILY);
@@ -334,19 +313,6 @@ export default function BackupRestorePanel() {
     await runAutoBackup();
   };
 
-  const onDownload = async (row: BackupFileItem) => {
-    setDownloading(row.name);
-    try {
-      const blob = await backupApi.downloadBackup(row.name);
-      await triggerDownload(blob, row.name);
-    } catch (err: unknown) {
-      const detail = err instanceof Error ? err.message : String(err);
-      message.error(detail || t("backup.exportFailed"));
-    } finally {
-      setDownloading(null);
-    }
-  };
-
   const confirmRestore = async () => {
     if (!pendingRestore) return;
     const name = pendingRestore.name;
@@ -415,16 +381,6 @@ export default function BackupRestorePanel() {
       width: 225,
       render: (_: unknown, row) => (
         <div className={styles.rowActions}>
-          <Button
-            type="link"
-            size="small"
-            icon={<Download size={14} />}
-            loading={downloading === row.name}
-            disabled={busy}
-            onClick={() => void onDownload(row)}
-          >
-            {t("common.download")}
-          </Button>
           <Button
             type="link"
             size="small"
@@ -548,11 +504,9 @@ export default function BackupRestorePanel() {
                   <BackupFileCard
                     key={row.name}
                     row={row}
-                    downloading={downloading === row.name}
                     restoringThis={restoringThisName === row.name}
                     busy={busy}
                     timeZone={serverTimezone}
-                    onDownload={onDownload}
                     onRestore={(item) => {
                       setPendingRestore(item);
                       setRestoreConfig(item.includes_config !== false);

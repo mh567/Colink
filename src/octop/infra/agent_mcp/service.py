@@ -232,7 +232,7 @@ class AgentMcpGatewayService:
             self._agent_manager._repos,
             row,
             user_id=user.id,
-            is_admin=bool(user.is_admin),
+            is_admin=False,
         )
 
     @staticmethod

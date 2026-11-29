@@ -41,6 +41,7 @@ const BUILTIN_ID_BY_LABEL: Record<string, string> = {
 };
 
 const NAV_KEY_SET = new Set<string>(SIDEBAR_NAV_KEYS);
+const WAILS_NAV_KEYS = new Set(["devices", "local-tasks", "files"]);
 
 export function catalogItems(sections: NavSection[]): Map<string, NavItem> {
   const items = new Map<string, NavItem>();
@@ -115,7 +116,8 @@ export function editorFromCatalog(
   }
   for (const key of defaultKeyOrder(base)) {
     if (!seen.has(key)) {
-      if (key === "devices") ungrouped.push(key);
+      // Layouts saved in Web or Electron can omit all Wails-only items.
+      if (WAILS_NAV_KEYS.has(key)) ungrouped.push(key);
       else hidden.push(key);
     }
   }

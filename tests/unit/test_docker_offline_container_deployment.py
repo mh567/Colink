@@ -66,8 +66,8 @@ def test_offline_compose_file_orchestration() -> None:
     assert octop_svc.get("pull_policy") == "never"
     assert "build" not in octop_svc
 
-    # Must persist data to /data/.octop
-    assert any("/data/.octop" in str(v) for v in octop_svc["volumes"])
+    # Persist to an independent host directory unless an operator chooses one.
+    assert octop_svc["volumes"] == ["${OCTOP_DATA:-~/.colink-server}:/data/.octop"]
 
     # Must not contain external IM or bridge channels by default
     env_keys = [str(e).split("=")[0] for e in octop_svc.get("environment", [])]

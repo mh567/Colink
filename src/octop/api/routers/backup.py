@@ -4,16 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 import tempfile
 from pathlib import Path
 from typing import Any, cast
 
-from fastapi import APIRouter, BackgroundTasks, Depends, File, Query, UploadFile
-from fastapi.responses import FileResponse
+from fastapi import APIRouter, Depends, File, Query, UploadFile
 from pydantic import BaseModel, Field
 
-from octop.api.common.content_disposition import content_disposition
 from octop.api.deps import get_server, require_permission
 from octop.config import DatabaseConfig, load_config
 from octop.infra.backup.auto import (
@@ -146,45 +143,6 @@ def _restore_stored_backup(
     )
 
 
-def _create_ephemeral_backup(
-    *,
-    paths: PathLayout,
-    agent_rows: list[Any],
-    pool: DatabasePool,
-    db_config: DatabaseConfig,
-    options: CreateBackupBody,
-) -> tuple[Path, str]:
-    """Write a backup to a temp file; caller must delete after the response is sent."""
-    fd, name = tempfile.mkstemp(prefix="octop-export-", suffix=".tar.gz")
-    os.close(fd)
-    tmp_path = Path(name)
-    try:
-        filename = create_system_backup(
-            paths=paths,
-            agent_rows=agent_rows,
-            pool=pool,
-            db_config=db_config,
-            dest=tmp_path,
-            include_config=options.include_config,
-            include_workspaces=options.include_workspaces,
-            include_skill_packages=options.include_skill_packages,
-            include_plugins=options.include_plugins,
-            include_knowledge=options.include_knowledge,
-            include_chats=options.include_chats,
-        )
-    except Exception:
-        tmp_path.unlink(missing_ok=True)
-        raise
-    return tmp_path, filename
-
-
-def _unlink_quiet(path: Path) -> None:
-    try:
-        path.unlink(missing_ok=True)
-    except OSError:
-        logger.warning("failed to remove ephemeral backup %s", path, exc_info=True)
-
-
 async def _rehydrate_runtime_after_restore(server: Any) -> None:
     """Sync restored providers/agents, IM channels, and cron (no process restart)."""
     runtime = getattr(server, "app_runtime", None)
@@ -295,23 +253,15 @@ async def create_backup(
 
 @router.get(
     "/backup/files/{filename}",
-    summary="Download a stored backup archive",
-    response_class=FileResponse,
+    summary="Stored backup archives are available on the server host",
+    status_code=403,
 )
 async def download_backup_file(
     filename: str,
     _: Any = Depends(require_permission("backup")),
-    server: Any = Depends(get_server),
-) -> FileResponse:
-    """Stream a backup file from ``backups_dir`` without loading it into memory."""
-    safe = normalize_backup_filename(filename)
-    path = await asyncio.to_thread(resolve_backup_path, server.paths, safe)
-    return FileResponse(
-        path,
-        media_type="application/gzip",
-        filename=safe,
-        headers={"Content-Disposition": content_disposition(safe)},
-    )
+) -> None:
+    """System archives may contain other users' private data."""
+    raise OctopError(ErrorCode.FORBIDDEN, "system archives are available only on the server host")
 
 
 @router.post("/backup/files/{filename}/restore", summary="Restore from stored backup")
@@ -385,46 +335,14 @@ async def remove_backup_file(
 
 @router.get(
     "/backup/export",
-    summary="Download selected system backup (ephemeral)",
-    response_class=FileResponse,
+    summary="System backup exports are available on the server host",
+    status_code=403,
 )
 async def export_backup(
-    background_tasks: BackgroundTasks,
-    include_config: bool = Query(default=True),
-    include_workspaces: bool = Query(default=True),
-    include_skill_packages: bool = Query(default=True),
-    include_plugins: bool = Query(default=True),
-    include_knowledge: bool = Query(default=True),
-    include_chats: bool = Query(default=False),
     _: Any = Depends(require_permission("backup")),
-    server: Any = Depends(get_server),
-) -> FileResponse:
-    """Create and stream a backup without persisting to ``backups_dir``."""
-    assert server.services is not None
-    _raise_if_backup_busy()
-    async with hold_backup_lock("export"):
-        tmp_path, filename = await asyncio.to_thread(
-            _create_ephemeral_backup,
-            paths=server.paths,
-            agent_rows=_agent_rows(server),
-            pool=server.services.db,
-            db_config=server.services.config.database,
-            options=CreateBackupBody(
-                include_config=include_config,
-                include_workspaces=include_workspaces,
-                include_skill_packages=include_skill_packages,
-                include_plugins=include_plugins,
-                include_knowledge=include_knowledge,
-                include_chats=include_chats,
-            ),
-        )
-    background_tasks.add_task(_unlink_quiet, tmp_path)
-    return FileResponse(
-        tmp_path,
-        media_type="application/gzip",
-        filename=filename,
-        headers={"Content-Disposition": content_disposition(filename)},
-    )
+) -> None:
+    """Server operators can create an export with ``octop backup create``."""
+    raise OctopError(ErrorCode.FORBIDDEN, "system archives are available only on the server host")
 
 
 @router.post("/backup/import", summary="Upload backup archive to backups dir")

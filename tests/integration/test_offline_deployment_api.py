@@ -1,7 +1,8 @@
-"""In-process API coverage for T22; no Docker, model calls, or desktop client."""
+"""In-process offline API coverage with simulated model responses."""
 
 from __future__ import annotations
 
+import asyncio
 import platform
 from pathlib import Path
 
@@ -13,7 +14,7 @@ from tests.integration.test_devices import _hello
 from tests.integration.test_local_docx import seed_intranet_provider
 from tests.support.app import octop_client
 from tests.support.auth import TEST_PASSWORD, auth_header, bootstrap_admin, create_user
-from tests.support.http import ws_connect
+from tests.support.http import ws_chat_turn, ws_connect
 
 pytestmark = pytest.mark.asyncio
 
@@ -24,6 +25,61 @@ LOCAL_GRANTS = [
     "local_files_read",
     "local_files_create",
 ]
+
+
+@pytest.mark.parametrize("template_id", ["general-assistant", "default"])
+async def test_offline_user_creation_bootstraps_running_expert(
+    tmp_octop_home: Path, monkeypatch: pytest.MonkeyPatch, template_id: str
+) -> None:
+    def reject_market_lookup(expert_id: str, _cache_dir: Path) -> None:
+        pytest.fail(f"default employee onboarding queried the expert market for {expert_id}")
+
+    async with octop_client(tmp_octop_home, seed_default_expert=False) as (client, server):
+        await bootstrap_admin(client, tmp_octop_home)
+        admin_auth = await auth_header(client)
+        await seed_intranet_provider(client, admin_auth, base_url="http://10.20.30.40/v1")
+        monkeypatch.setenv("OCTOP_PORTAL_ORIGIN", "https://market.invalid")
+        monkeypatch.setattr("octop.infra.market.install_portal_expert", reject_market_lookup)
+        created = await client.post(
+            "/api/users",
+            headers=admin_auth,
+            json={
+                "username": "offline_new_employee",
+                "password": TEST_PASSWORD,
+                "role": "user",
+                "create_default_expert": True,
+                "expert_template_id": template_id,
+            },
+        )
+        assert created.status_code == 201, created.text
+        employee_auth = await auth_header(client, username="offline_new_employee")
+
+        agents = await client.get("/api/agents", headers=employee_auth)
+        assert agents.status_code == 200, agents.text
+        rows = agents.json()
+        assert len(rows) == 1
+        [expert] = rows
+        expert_id = expert["agent_id"]
+        assert expert["template_name"] == "default"
+        assert expert["is_owner"] is True
+        assert expert["is_shared"] is False
+        assert expert["config"]["backend"] == {"type": "filesystem", "virtual_mode": True}
+        async with asyncio.timeout(10):
+            while expert["state"] == "starting":
+                await asyncio.sleep(0.05)
+                detail = await client.get(f"/api/agents/{expert_id}", headers=employee_auth)
+                assert detail.status_code == 200
+                expert = detail.json()
+        assert expert["state"] == "running"
+
+        welcome = await client.get(f"/api/agents/{expert_id}/chat/welcome", headers=employee_auth)
+        assert welcome.status_code == 200, welcome.text
+        assert welcome.json()["welcome_message"]["zh"] == "无论工作还是生活，说出你的想法"
+        runtime_agent = server.app_runtime.agent_registry.get_agent(expert_id)
+        runtime_agent.chunks = [{"type": "token", "content": "hello"}]
+        frames = await ws_chat_turn(client, expert_id, employee_auth, text="Hello")
+        assert any(frame.get("content") == "hello" for frame in frames)
+        assert frames[-1]["type"] == "done"
 
 
 async def test_offline_api_bootstrap_and_restart_persistence(tmp_octop_home: Path) -> None:

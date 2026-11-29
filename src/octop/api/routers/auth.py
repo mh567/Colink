@@ -239,6 +239,7 @@ async def change_password(
     replacement in ``X-Octop-Access-Token`` so the current client stays signed in.
     """
     await server.user_manager.change_password(user.username, body.old_password, body.new_password)
+    server.revoke_user_sessions(user.id, reason=ErrorCode.TOKEN_EXPIRED)
     token, _ttl = MfaService(server.services).mint_access_token(user)
     response = Response(status_code=204)
     response.headers[ACCESS_TOKEN_RESPONSE_HEADER] = token

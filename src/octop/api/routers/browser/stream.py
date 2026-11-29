@@ -40,6 +40,7 @@ from typing import Any
 from fastapi import APIRouter, Query, WebSocket, WebSocketDisconnect
 from starlette.websockets import WebSocketState
 
+from octop.api.common.user_socket import user_socket
 from octop.api.deps import resolve_user_from_token
 from octop.api.routers.browser.harness import (
     control_owner_for,
@@ -47,6 +48,7 @@ from octop.api.routers.browser.harness import (
     harness_page_url,
     resolve_harness_session,
 )
+from octop.infra.users.permissions import user_has_permission
 from octop.infra.utils.browser_media import user_browser_profile
 
 logger = logging.getLogger(__name__)
@@ -91,11 +93,6 @@ async def _capture_jpeg(sess: Any) -> str | None:
     except Exception as exc:
         logger.debug("capture jpeg failed: %s", exc)
         return None
-
-
-async def _send_json(ws: WebSocket, payload: dict[str, Any]) -> None:
-    if ws.application_state == WebSocketState.CONNECTED:
-        await ws.send_text(json.dumps(payload))
 
 
 async def _send_session_snapshot(
@@ -401,34 +398,30 @@ async def browser_stream_ws(
     except Exception as exc:
         await websocket.close(code=4001, reason=f"auth failed: {exc}")
         return
+    if not user_has_permission(user, "browser"):
+        await websocket.close(code=4003, reason="permission required")
+        return
 
-    await websocket.accept()
+    async with user_socket(
+        websocket, server.app_runtime.gateway.ws_hub, user.id, permission="browser"
+    ) as socket:
+        await socket.accept()
 
-    async def send_json(payload: dict[str, Any]) -> None:
-        await _send_json(websocket, payload)
+        async def send_json(payload: dict[str, Any]) -> None:
+            await socket.send_text(json.dumps(payload))
 
-    def is_connected() -> bool:
-        return websocket.application_state == WebSocketState.CONNECTED
+        def is_connected() -> bool:
+            return socket.application_state == WebSocketState.CONNECTED
 
-    async def receive_text() -> str:
-        return await websocket.receive_text()
-
-    try:
         await run_browser_stream_session(
             send_json=send_json,
             is_connected=is_connected,
-            receive_text=receive_text,
+            receive_text=socket.receive_text,
             user_id=int(user.id),
             listen_only=bool(listen_only),
             default_width=width,
             default_height=height,
         )
-    except WebSocketDisconnect:
-        pass
-    finally:
-        if websocket.application_state == WebSocketState.CONNECTED:
-            with contextlib.suppress(Exception):
-                await websocket.close()
 
 
 async def run_browser_stream_session(
