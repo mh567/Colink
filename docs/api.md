@@ -491,11 +491,12 @@ PostgreSQL 模式下，`capability.checks.vector_available` 表示当前应用�
 
 2026-11-29，使用 `6a2ca0c3` 在麒麟 V10 SP1 ARM64 虚拟机上联测。经确认，本轮使用公网测试网关验证功能可行性。
 
-- 聊天与 embedding 配置分开保存，服务重启后仍保留。管理员和员工可访问的配置响应均未返回统一凭据。
-- `deepseek-flash` 在管理员入口通过普通聊天和工具调用测试，员工经普通对话入口收到真实流式回复。
-- 直接调用网关的 `bge-m3` 得到两条 1024 维向量，无效模型返回 `404`。使用同一网关进行私人检索时，Colink 拦截了公网地址、提示检索失败，未向网关发送查询。
+- 在 Colink 分别保存聊天与 embedding 配置，重启服务后重新读取，配置仍保留。管理员和员工可访问的配置响应均未返回统一凭据。
+- 对 `deepseek-flash` 调用 Colink 的 `POST /admin/providers/{id}/test`，普通聊天（`chat`）和工具调用探测（`tools`）均通过。员工经普通对话入口收到真实流式回复。
+- 用 `qwen-flash` 直接向网关的 `POST /chat/completions` 发送三次请求，依次测试普通聊天、流式（`stream: true`）和工具调用（传入 `tools` 并通过 `tool_choice` 指定测试工具 `colink_probe`）。三次均由网关返回 `502`。该模型在 Colink 中的失败提示未测。
+- 向网关的 `POST /embeddings` 提交两条测试文本，`bge-m3` 返回两条 1024 维向量，换成无效模型 ID 后返回 `404`。在 Colink 使用同一网关进行私人检索时，Colink 拦截了公网地址、提示检索失败，未向网关发送查询。
 
-正式内网连通性、断公网运行、实际配额和 PostgreSQL/pgvector 实际服务未在本轮验证。
+正式内网连通性、断公网运行、实际配额、Colink 接入真实企业向量服务及该服务故障后普通聊天能否继续使用、PostgreSQL/pgvector 实际服务，均未在本轮验证。
 
 ## Models
 
