@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer } from "electron";
 import type {
   DocumentCreation,
+  LocalArtifact,
   ScopeConsumption,
   ScopeSelection,
   ScopeSession,
@@ -19,6 +20,13 @@ contextBridge.exposeInMainWorld("colinkDesktop", {
       ipcRenderer.invoke("colink:local-create-docx", request),
     createXlsx: (request: DocumentCreation) =>
       ipcRenderer.invoke("colink:local-create-xlsx", request),
+    createPptx: async (request: DocumentCreation) => {
+      const result: LocalArtifact | { invalidCsv: string } | null =
+        await ipcRenderer.invoke("colink:local-create-pptx", request);
+      if (result && "invalidCsv" in result)
+        throw new Error(`LOCAL_PPTX_INVALID_CSV:${result.invalidCsv}`);
+      return result;
+    },
     openArtifact: (request: ScopeSession & { id: string }) =>
       ipcRenderer.invoke("colink:local-open-docx", request),
     openDocx: (request: ScopeSession & { id: string }) =>

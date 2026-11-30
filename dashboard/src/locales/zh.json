@@ -7792,14 +7792,13 @@
     "action": "在本机使用",
     "selectFiles": "选择本机文件",
     "selectFolder": "选择本机目录",
-    "supportedHint": "本次可读取 TXT、MD、CSV。DOCX 和 XLSX 资料可用于生成相应的新文件。",
+    "supportedHint": "可在本机使用 {{formats}} 文件。",
     "desktopRequired": "请使用桌面客户端读取本机文件",
     "scopeTitle": "本次消息可用的本机资料",
     "scopeHint": "原件保留在本机。内网模型只接收本次所需文本，回复显示在当前对话界面。",
     "unsupportedMedia": "使用本机资料提问前，请先移除音视频附件。",
     "answerTitle": "内网模型回复",
-    "createDocx": "生成 DOCX",
-    "createXlsx": "生成 XLSX",
+    "createArtifact": "生成 {{format}}",
     "visibleSheets": "生成 XLSX 时只读取可见工作表。需要使用隐藏表时，请先将它设为可见并保存工作簿。",
     "mixedFormats": "请分开使用 XLSX 和其他文件，移除其中一类后继续。",
     "documentInstruction": "请在输入框填写不超过 8,000 字的生成要求。",
@@ -7836,7 +7835,16 @@
       "LOCAL_XLSX_OPEN_FAILED": "无法打开 XLSX，请检查文件和表格编辑器。",
       "LOCAL_XLSX_INVALID_FILE": "无法读取所选 XLSX，请检查可见工作表和公式。",
       "LOCAL_XLSX_RUNTIME_MISSING": "缺少 XLSX 所需的运行环境，请安装完整客户端。",
-      "LOCAL_XLSX_GENERATION_FAILED": "无法生成 XLSX，请检查企业内网模型或调整生成要求后重试。"
+      "LOCAL_XLSX_GENERATION_FAILED": "无法生成 XLSX，请检查企业内网模型或调整生成要求后重试。",
+      "LOCAL_PPTX_EXISTS": "目标文件已存在，请选择新文件名。",
+      "LOCAL_PPTX_SAVE_FAILED": "无法保存 PPTX，请核对保存位置。",
+      "LOCAL_PPTX_OPEN_FAILED": "无法打开 PPTX，请检查文件和演示文稿编辑器。",
+      "LOCAL_PPTX_INVALID_FILE": "无法读取所选 PPTX，请检查文件是否完整且含有可编辑文字。",
+      "LOCAL_PPTX_INVALID_CSV": "{{name}} 的 CSV 格式错误，请修正后重试。",
+      "LOCAL_PPTX_UNSUPPORTED_CHART": "请在演示文稿副本中用表格替换图表后重试。",
+      "LOCAL_PPTX_INVALID_REPORT": "模型返回的演示文稿格式无效，请调整生成要求后重试。",
+      "LOCAL_PPTX_RUNTIME_MISSING": "缺少 PPTX 所需的运行环境，请安装完整客户端。",
+      "LOCAL_PPTX_GENERATION_FAILED": "无法生成 PPTX，请检查企业内网模型或调整生成要求后重试。"
     }
   }
 }

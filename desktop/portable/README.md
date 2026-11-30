@@ -31,7 +31,8 @@ Octop-<plat>/
   runtime/       # python-build-standalone
   packages/      # Octop + 依赖（site-packages，可搬迁）
   bin/           # octop / octop.cmd 命令行入口
-  docx/runner.py # 本机 DOCX 和 XLSX 读取、生成与保存入口
+  docx/runner.py # 本机 DOCX、XLSX 读取和生成，以及新文件保存入口
+  pptx/runner.py # 本机 PPTX 读取与生成入口
   launch.py      # 启动引导（site.addsitedir / Windows pywin32）
   start.sh       # macOS / Linux
   start.bat      # Windows

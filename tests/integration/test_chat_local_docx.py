@@ -16,7 +16,7 @@ def _enable_api_docs(monkeypatch):
 
 
 @pytest.mark.parametrize("outcome", ["success", "public", "disabled", "other-user"])
-@pytest.mark.parametrize("extension", ["docx", "xlsx"])
+@pytest.mark.parametrize("extension", ["docx", "xlsx", "pptx"])
 async def test_local_document_uses_only_the_active_intranet_model(
     env, monkeypatch, outcome, extension
 ):
@@ -40,6 +40,9 @@ async def test_local_document_uses_only_the_active_intranet_model(
         if extension == "xlsx"
         else "整理后的中文正文"
     )
+    if extension == "pptx":
+        source = '[{"name":"验收记录.pptx","text":"[Slide 1]\\n本周完成 12 项验收。"}]'
+        generated = '{"slides":[{"title":"验收进展","bullets":["本周完成 12 项"]}]}'
 
     async def generate(*args, **kwargs):
         if outcome == "disabled":
@@ -70,6 +73,8 @@ async def test_local_document_uses_only_the_active_intranet_model(
         assert source in model.call_args.args[1]
         if extension == "xlsx":
             assert '{"formula":"SUM(B2:B3)"}' in model.call_args.kwargs["system"]
+        if extension == "pptx":
+            assert '{"slides":[' in model.call_args.kwargs["system"]
         assert model.call_args.kwargs["pin_ip"] == "10.20.30.40"
         assert "tools" not in model.call_args.kwargs
         specification = await client.get("/api/openapi.json")

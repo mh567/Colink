@@ -209,44 +209,97 @@ it("creates and opens a DOCX from the composer without posting a normal chat tur
   expect(onSend).not.toHaveBeenCalled();
 });
 
-it("organizes a selected XLSX and opens the new workbook in the same conversation", async () => {
-  const createXlsx = vi
-    .fn()
-    .mockResolvedValue({ id: "xlsx-1", name: "采购汇总.xlsx" });
-  const openArtifact = vi.fn().mockResolvedValue(undefined);
+it.each([
+  { format: "xlsx", method: "createXlsx" },
+  { format: "pptx", method: "createPptx" },
+] as const)(
+  "generates and opens a new $format from selected material in the same conversation",
+  async ({ format, method }) => {
+    const create = vi
+      .fn()
+      .mockResolvedValue({ id: "saved-1", name: `采购汇总.${format}` });
+    const openArtifact = vi.fn().mockResolvedValue(undefined);
+    window.colinkDesktop = {
+      localFiles: { ...native, [method]: create, openArtifact },
+    };
+    const path = `/采购/原始资料.${format}`;
+    native.select.mockResolvedValueOnce([
+      {
+        ...scope,
+        path,
+        name: `原始资料.${format}`,
+        actions: [format],
+      },
+    ]);
+    const onSend = vi.fn();
+    render(composer({ onSend }));
+    await selectLocalFile(path);
+    fireEvent.change(screen.getByRole("textbox"), {
+      target: { value: "按货品整理并合计金额" },
+    });
+    fireEvent.click(
+      screen.getByRole("button", { name: `Generate ${format.toUpperCase()}` }),
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: `Open 采购汇总.${format}` }),
+    );
+    expect(create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        conversationId: "thread-1",
+        ids: ["scope-1"],
+        instruction: "按货品整理并合计金额",
+      }),
+    );
+    expect(openArtifact).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "saved-1" }),
+    );
+    expect(onSend).not.toHaveBeenCalled();
+    expect(upload).not.toHaveBeenCalled();
+  },
+);
+
+it.each([false, true])(
+  "shows file formats supported by the desktop bridge (PPTX enabled: %s)",
+  async (pptxEnabled) => {
+    window.colinkDesktop = {
+      localFiles: {
+        ...native,
+        createXlsx: vi.fn(),
+        openArtifact: vi.fn(),
+        ...(pptxEnabled ? { createPptx: vi.fn() } : {}),
+      },
+    };
+    render(composer());
+    fireEvent.mouseEnter(
+      screen.getByRole("button", { name: "Use on this computer" }),
+    );
+    const tooltip = await screen.findByRole("tooltip");
+    expect(tooltip).toHaveTextContent("DOCX");
+    expect(tooltip).toHaveTextContent("XLSX");
+    expect(tooltip.textContent?.includes("PPTX")).toBe(pptxEnabled);
+  },
+);
+
+it("names the invalid CSV when the desktop rejects PPTX generation", async () => {
   window.colinkDesktop = {
-    localFiles: { ...native, createXlsx, openArtifact },
-  };
-  native.select.mockResolvedValueOnce([
-    {
-      ...scope,
-      path: "/采购/原始台账.xlsx",
-      name: "原始台账.xlsx",
-      actions: ["xlsx"],
+    localFiles: {
+      ...native,
+      createPptx: vi
+        .fn()
+        .mockRejectedValue(new Error("LOCAL_PPTX_INVALID_CSV:验收.csv")),
+      openArtifact: vi.fn(),
     },
-  ]);
-  const onSend = vi.fn();
-  render(composer({ onSend }));
-  await selectLocalFile("/采购/原始台账.xlsx");
-  fireEvent.change(screen.getByRole("textbox"), {
-    target: { value: "按货品整理并合计金额" },
-  });
-  fireEvent.click(screen.getByRole("button", { name: "Generate XLSX" }));
-  fireEvent.click(
-    await screen.findByRole("button", { name: "Open 采购汇总.xlsx" }),
+  };
+  const file = { ...scope, name: "验收.csv", path: "/selected/验收.csv" };
+  native.select.mockResolvedValueOnce([{ ...file, actions: ["pptx"] }]);
+  render(composer({ initialText: "Summarize the report" }));
+  await selectLocalFile(file.path);
+  fireEvent.click(screen.getByRole("button", { name: "Generate PPTX" }));
+
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "CSV format is invalid in 验收.csv",
   );
-  expect(createXlsx).toHaveBeenCalledWith(
-    expect.objectContaining({
-      conversationId: "thread-1",
-      ids: ["scope-1"],
-      instruction: "按货品整理并合计金额",
-    }),
-  );
-  expect(openArtifact).toHaveBeenCalledWith(
-    expect.objectContaining({ id: "xlsx-1" }),
-  );
-  expect(onSend).not.toHaveBeenCalled();
-  expect(upload).not.toHaveBeenCalled();
+  expect(screen.queryByRole("status")).not.toBeInTheDocument();
 });
 
 it("prompts employees to separate XLSX from document files before proceeding", async () => {

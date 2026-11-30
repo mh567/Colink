@@ -3,6 +3,8 @@ import { useTranslation } from "react-i18next";
 import {
   askLocalMaterial,
   desktopLocalFiles,
+  type DesktopLocalFiles,
+  type DocumentFormat,
   type LocalArtifact,
   type LocalFileAction,
   type LocalFileScope,
@@ -37,6 +39,14 @@ const ERROR_CODES = [
   "LOCAL_XLSX_INVALID_FILE",
   "LOCAL_XLSX_RUNTIME_MISSING",
   "LOCAL_XLSX_GENERATION_FAILED",
+  "LOCAL_PPTX_EXISTS",
+  "LOCAL_PPTX_SAVE_FAILED",
+  "LOCAL_PPTX_OPEN_FAILED",
+  "LOCAL_PPTX_INVALID_FILE",
+  "LOCAL_PPTX_UNSUPPORTED_CHART",
+  "LOCAL_PPTX_INVALID_REPORT",
+  "LOCAL_PPTX_RUNTIME_MISSING",
+  "LOCAL_PPTX_GENERATION_FAILED",
 ] as const;
 
 export function useChatLocalFiles(
@@ -45,6 +55,15 @@ export function useChatLocalFiles(
 ) {
   const { t, i18n } = useTranslation();
   const native = desktopLocalFiles();
+  const open = native?.openArtifact ?? native?.openDocx;
+  const createByFormat: Record<
+    DocumentFormat,
+    DesktopLocalFiles["createDocx"]
+  > = {
+    docx: open ? native?.createDocx : undefined,
+    xlsx: native?.openArtifact ? native.createXlsx : undefined,
+    pptx: native?.openArtifact ? native.createPptx : undefined,
+  };
   const [draftRevision, setDraftRevision] = useState(0);
   const conversationId = useMemo(() => {
     if (threadId || !native) return threadId ?? "";
@@ -77,7 +96,7 @@ export function useChatLocalFiles(
     getAuthToken() === artifactToken.current
       ? artifactsByScope[scopeKey] ?? []
       : [];
-  const [artifactFormat, setArtifactFormat] = useState<"docx" | "xlsx">("docx");
+  const [artifactFormat, setArtifactFormat] = useState<DocumentFormat>("docx");
   const [artifactStatus, setArtifactStatus] = useState<
     "working" | "cancelling" | "cancelled" | "saved" | null
   >(null);
@@ -85,6 +104,11 @@ export function useChatLocalFiles(
   const errorMessage = useCallback(
     (cause: unknown) => {
       const message = cause instanceof Error ? cause.message : "";
+      const csvError = "LOCAL_PPTX_INVALID_CSV:";
+      if (message.startsWith(csvError))
+        return t("localFiles.errors.LOCAL_PPTX_INVALID_CSV", {
+          name: message.slice(csvError.length),
+        });
       const code = ERROR_CODES.find((item) =>
         new RegExp(`\\b${item}\\b`).test(message),
       );
@@ -304,10 +328,10 @@ export function useChatLocalFiles(
   );
 
   const createArtifact = async (
-    format: "docx" | "xlsx",
+    format: DocumentFormat,
     instruction: string,
   ) => {
-    const create = format === "xlsx" ? native?.createXlsx : native?.createDocx;
+    const create = createByFormat[format];
     if (!create || pending.current || !scopes.length) return;
     const startedAt = revision.current;
     const requestIdentity = identity();
@@ -353,7 +377,6 @@ export function useChatLocalFiles(
   };
 
   const openArtifact = async (id: string) => {
-    const open = native?.openArtifact ?? native?.openDocx;
     if (!open || pending.current || !artifacts.some((file) => file.id === id))
       return;
     const startedAt = revision.current;
@@ -396,22 +419,21 @@ export function useChatLocalFiles(
       (scope) =>
         scope.kind === "directory" ||
         // Earlier desktop clients only offered local text and DOCX files.
-        (scope.actions?.includes(action) ?? action !== "xlsx"),
+        (scope.actions?.includes(action) ??
+          (action === "ask" || action === "docx")),
     );
   const canAsk = supports("ask");
-  const canCreateDocx = supports("docx");
-  const canCreateXlsx = supports("xlsx");
+  const documentFormats = (
+    Object.keys(createByFormat) as DocumentFormat[]
+  ).filter((format) => Boolean(createByFormat[format]));
+  const creationFormats = documentFormats.filter(supports);
 
   return {
     available: !!native,
     canAsk,
-    incompatible: !canAsk && !canCreateDocx && !canCreateXlsx,
-    docxAvailable:
-      canCreateDocx &&
-      !!native?.createDocx &&
-      !!(native.openArtifact ?? native.openDocx),
-    xlsxAvailable:
-      canCreateXlsx && !!native?.createXlsx && !!native.openArtifact,
+    incompatible: !canAsk && creationFormats.length === 0,
+    documentFormats,
+    creationFormats,
     scopes,
     busy,
     error,

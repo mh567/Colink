@@ -547,10 +547,9 @@ def _publish(source: BinaryIO, status: BinaryIO, extension: str) -> bytes:
 
 def main() -> int:
     mode = sys.argv[1] if len(sys.argv) == 2 else ""
-    publication = mode in {"publish", "publish-xlsx"}
+    extension = {"publish": ".docx", "publish-xlsx": ".xlsx", "publish-pptx": ".pptx"}.get(mode)
     try:
-        if publication:
-            extension = ".xlsx" if mode == "publish-xlsx" else ".docx"
+        if extension:
             result = _publish(sys.stdin.buffer, sys.stdout.buffer, extension)
         else:
             data = sys.stdin.buffer.read(_MAX_INPUT + 1)
@@ -560,9 +559,9 @@ def main() -> int:
         if not result or len(result) > _MAX_INPUT:
             return 2
     except FileExistsError:
-        if not publication:
+        if not extension:
             return 2
-        code = "LOCAL_XLSX_EXISTS" if mode == "publish-xlsx" else "LOCAL_DOCX_EXISTS"
+        code = f"LOCAL_{extension[1:].upper()}_EXISTS"
         result = json.dumps({"error": code}).encode()
     except Exception:
         # Document data and parser diagnostics never leave this process.

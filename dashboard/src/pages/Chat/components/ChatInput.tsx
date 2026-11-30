@@ -1014,15 +1014,9 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
               holdSend ||
               uploading
             }
-            onCreateDocx={
-              localFiles.docxAvailable
-                ? () => void localFiles.createArtifact("docx", text.trim())
-                : undefined
-            }
-            onCreateXlsx={
-              localFiles.xlsxAvailable
-                ? () => void localFiles.createArtifact("xlsx", text.trim())
-                : undefined
+            creationFormats={localFiles.creationFormats}
+            onCreate={(format) =>
+              void localFiles.createArtifact(format, text.trim())
             }
             onOpenArtifact={(id) => void localFiles.openArtifact(id)}
           />
@@ -1196,6 +1190,7 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
             onFileSelect={handleFileSelect}
             onFolderSelect={handleFolderSelect}
             localFilesAvailable={localFiles.available}
+            localDocumentFormats={localFiles.documentFormats}
             localFilesBusy={localFiles.busy}
             localFilesDisabled={isStreaming || holdSend || disabled}
             onLocalFileSelect={() => void localFiles.select("files")}

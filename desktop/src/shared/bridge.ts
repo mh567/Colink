@@ -21,7 +21,7 @@ export interface ScopeConsumption extends ScopeSession {
   ids: string[];
 }
 
-export type DocumentFormat = "docx" | "xlsx";
+export type DocumentFormat = "docx" | "xlsx" | "pptx";
 export type LocalFileAction = "ask" | DocumentFormat;
 
 export interface DocumentCreation extends ScopeConsumption {
@@ -46,6 +46,7 @@ export const CHANNELS = {
   materialEndpoint: "colink:local-material-endpoint",
   createDocx: "colink:local-create-docx",
   createXlsx: "colink:local-create-xlsx",
+  createPptx: "colink:local-create-pptx",
   openDocx: "colink:local-open-docx",
   connect: "colink:connect",
   setup: "colink:setup",

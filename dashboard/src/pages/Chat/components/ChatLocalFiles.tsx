@@ -1,8 +1,18 @@
 import { Button, Tooltip } from "antd";
-import { FileSpreadsheet, FileText, X } from "lucide-react";
+import { FileSpreadsheet, FileText, Presentation, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import type { LocalArtifact, LocalFileScope } from "../../../api/desktop";
+import type {
+  DocumentFormat,
+  LocalArtifact,
+  LocalFileScope,
+} from "../../../api/desktop";
 import styles from "../index.module.less";
+
+const documentIcons = {
+  docx: FileText,
+  xlsx: FileSpreadsheet,
+  pptx: Presentation,
+} satisfies Record<DocumentFormat, typeof FileText>;
 
 export default function ChatLocalFiles({
   scopes,
@@ -10,8 +20,8 @@ export default function ChatLocalFiles({
   error,
   onRemove,
   onCancel,
-  onCreateDocx,
-  onCreateXlsx,
+  creationFormats,
+  onCreate,
   onOpenArtifact,
   creationDisabled,
   artifacts,
@@ -23,12 +33,12 @@ export default function ChatLocalFiles({
   error: string | null;
   onRemove: (id: string) => void;
   onCancel: () => void;
-  onCreateDocx?: () => void;
-  onCreateXlsx?: () => void;
+  creationFormats: DocumentFormat[];
+  onCreate: (format: DocumentFormat) => void;
   onOpenArtifact: (id: string) => void;
   creationDisabled: boolean;
   artifacts: LocalArtifact[];
-  artifactFormat: "docx" | "xlsx";
+  artifactFormat: DocumentFormat;
   artifactStatus: "working" | "cancelling" | "cancelled" | "saved" | null;
 }) {
   const { t } = useTranslation();
@@ -67,35 +77,34 @@ export default function ChatLocalFiles({
               "Originals stay on this computer. Only the needed text goes to the enterprise model.",
             )}
           </p>
-          {onCreateXlsx && <p>{t("localFiles.visibleSheets")}</p>}
-          {[
-            { format: "docx", create: onCreateDocx, Icon: FileText },
-            { format: "xlsx", create: onCreateXlsx, Icon: FileSpreadsheet },
-          ].map(({ format, create, Icon }) =>
-            create && !busy ? (
-              <Tooltip
-                key={format}
-                title={
-                  creationDisabled ? t("localFiles.documentInstruction") : ""
-                }
-              >
-                <span>
-                  <Button
-                    size="small"
-                    icon={<Icon size={14} />}
-                    disabled={creationDisabled}
-                    onClick={create}
-                  >
-                    {t(
-                      format === "xlsx"
-                        ? "localFiles.createXlsx"
-                        : "localFiles.createDocx",
-                    )}
-                  </Button>
-                </span>
-              </Tooltip>
-            ) : null,
+          {creationFormats.includes("xlsx") && (
+            <p>{t("localFiles.visibleSheets")}</p>
           )}
+          {!busy &&
+            creationFormats.map((format) => {
+              const Icon = documentIcons[format];
+              return (
+                <Tooltip
+                  key={format}
+                  title={
+                    creationDisabled ? t("localFiles.documentInstruction") : ""
+                  }
+                >
+                  <span>
+                    <Button
+                      size="small"
+                      icon={<Icon size={14} />}
+                      disabled={creationDisabled}
+                      onClick={() => onCreate(format)}
+                    >
+                      {t("localFiles.createArtifact", {
+                        format: format.toUpperCase(),
+                      })}
+                    </Button>
+                  </span>
+                </Tooltip>
+              );
+            })}
         </>
       )}
       {artifactStatus && (

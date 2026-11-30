@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { lstatSync, writeFileSync } from "node:fs";
 import {
+  access,
   mkdir,
   mkdtemp,
   readFile,
+  readdir,
   realpath,
   rename,
   rm,
@@ -13,6 +16,11 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
+import {
+  documentCodec,
+  documentRuntime,
+  publishDocument,
+} from "./local-document.js";
 import { LocalFiles, type ArtifactPublisher } from "./local-files.js";
 
 const session = {
@@ -189,7 +197,10 @@ test("XLSX uses selected workbook names without exposing their paths", async () 
       { ...session, kind: "files" },
       async () => paths,
     );
-    assert.deepEqual(scopes.map(({ actions }) => actions), [["xlsx"], ["xlsx"]]);
+    assert.deepEqual(
+      scopes.map(({ actions }) => actions),
+      [["xlsx"], ["xlsx"]],
+    );
     const workbook = (amount: number) => ({
       sheets: [{ name: "台账", rows: [[amount]] }],
     });
@@ -210,6 +221,265 @@ test("XLSX uses selected workbook names without exposing their paths", async () 
     assert.equal(artifact?.name, "汇总.xlsx");
     assert.equal(await readFile(paths[0]!, "utf8"), "1");
     assert.equal(await readFile(paths[1]!, "utf8"), "2");
+  });
+});
+
+test("PPTX uses mixed selected documents and opens only the chosen output", async () => {
+  await fixture(async (textFile, dir) => {
+    const pptx = join(dir, "项目进展.pptx");
+    const docx = join(dir, "会议决定.docx");
+    const output = join(dir, "项目汇报.pptx");
+    await writeFile(pptx, "已完成十二项");
+    await writeFile(docx, "下周验收");
+    const local = new LocalFiles(async () => 7);
+    const select = () =>
+      local.select({ ...session, kind: "files" }, async () => [
+        pptx,
+        docx,
+        textFile,
+      ]);
+    const scopes = await select();
+    assert.deepEqual(
+      scopes.map(({ actions }) => actions),
+      [["pptx"], ["docx", "pptx"], ["ask", "docx", "pptx"]],
+    );
+    const request = {
+      ...session,
+      ids: scopes.map(({ id }) => id),
+      instruction: "整理进展",
+    };
+    const artifact = await local.createArtifact(
+      request,
+      async () => output,
+      async (text) => {
+        assert.deepEqual(JSON.parse(text), [
+          { name: "项目进展.pptx", text: "已完成十二项" },
+          { name: "会议决定.docx", text: "下周验收" },
+          { name: "资料.txt", text: "仅在本机选择的文本" },
+        ]);
+        return Buffer.from("editable slides");
+      },
+      publishFixture,
+      async (bytes, _, format) => {
+        assert.equal(format, bytes.toString() === "下周验收" ? "docx" : "pptx");
+        return bytes.toString();
+      },
+      "pptx",
+    );
+    assert.equal(artifact?.name, "项目汇报.pptx");
+    await local.openArtifact({ ...session, id: artifact!.id }, async (path) => {
+      assert.equal(path, output);
+      return "";
+    });
+    assert.equal(await readFile(pptx, "utf8"), "已完成十二项");
+    assert.equal(await readFile(docx, "utf8"), "下周验收");
+    const fresh = await select();
+    await assert.rejects(
+      local.createArtifact(
+        { ...request, ids: fresh.map(({ id }) => id) },
+        async () => output,
+        async () => assert.fail("an existing output must not reach the model"),
+        publishFixture,
+        undefined,
+        "pptx",
+      ),
+      /LOCAL_PPTX_EXISTS/,
+    );
+    assert.equal(await readFile(output, "utf8"), "editable slides");
+    const blank = join(dir, "空白.txt");
+    await writeFile(blank, "  \n ");
+    const [blankScope] = await local.select(
+      { ...session, kind: "files" },
+      async () => [blank],
+    );
+    await assert.rejects(
+      local.createArtifact(
+        { ...request, ids: [blankScope!.id] },
+        async () => join(dir, "空白汇报.pptx"),
+        async () => assert.fail("blank material must not reach the model"),
+        publishFixture,
+        async () => assert.fail("plain text does not need a decoder"),
+        "pptx",
+      ),
+      /LOCAL_SCOPE_EMPTY/,
+    );
+  });
+});
+
+test("PPTX rejects malformed CSV before contacting the model or saving", async () => {
+  await fixture(async (_textFile, dir) => {
+    const name = "验收.csv";
+    const input = join(dir, name);
+    const output = join(dir, "验收汇报.pptx");
+    const local = new LocalFiles(async () => 7);
+    for (const content of [
+      '项目,数量\n"验收,12',
+      '项目,"数量"备注',
+      '验"收,12',
+    ]) {
+      await writeFile(input, content);
+      const [scope] = await local.select(
+        { ...session, kind: "files" },
+        async () => [input],
+      );
+      await assert.rejects(
+        local.createArtifact(
+          { ...session, ids: [scope!.id], instruction: "整理验收" },
+          async () => output,
+          async () => assert.fail("malformed CSV must not reach the model"),
+          publishFixture,
+          undefined,
+          "pptx",
+        ),
+        { message: "LOCAL_PPTX_INVALID_CSV", fileName: name },
+      );
+      assert.equal(await readFile(input, "utf8"), content);
+      await assert.rejects(access(output), { code: "ENOENT" });
+    }
+  });
+});
+
+test("PPTX reads valid CSV without changing quotes, multiline cells or rows", async () => {
+  await fixture(async (_textFile, dir) => {
+    const name = "验收.csv";
+    const input = join(dir, name);
+    const content =
+      '项目,备注,\r\n"现场,验收","原话：""通过""\n复核",\r\n普通行,,\n';
+    await writeFile(input, content);
+    const local = new LocalFiles(async () => 7);
+    const [scope] = await local.select(
+      { ...session, kind: "files" },
+      async () => [input],
+    );
+    const artifact = await local.createArtifact(
+      { ...session, ids: [scope!.id], instruction: "整理验收" },
+      async () => join(dir, "验收汇报.pptx"),
+      async (text) => {
+        assert.deepEqual(JSON.parse(text), [{ name, text: content }]);
+        return Buffer.from("editable slides");
+      },
+      publishFixture,
+      undefined,
+      "pptx",
+    );
+    assert.equal(artifact?.name, "验收汇报.pptx");
+  });
+});
+
+test("portable PPTX processing saves editable content and rejects slides with charts", async (t) => {
+  const platform = process.platform === "win32" ? "windows" : process.platform;
+  const arch = process.arch === "x64" ? "amd64" : process.arch;
+  const portable =
+    process.env.COLINK_TEST_PORTABLE ??
+    join(__dirname, "../../../portable/release", `Octop-${platform}-${arch}`);
+  try {
+    await access(portable);
+  } catch (error) {
+    if (process.env.COLINK_TEST_PORTABLE) throw error;
+    t.skip("requires a built portable runtime or COLINK_TEST_PORTABLE");
+    return;
+  }
+  const runtime = await documentRuntime(portable, "pptx");
+  const slide = { title: "验收进展", bullets: ["本周完成 12 项"] };
+  const report = Buffer.from(JSON.stringify({ slides: [slide] }));
+  const signal = new AbortController().signal;
+  await assert.rejects(
+    documentCodec(runtime, "write", Buffer.from('{"slides":[]}'), signal),
+    /LOCAL_PPTX_INVALID_REPORT/,
+  );
+  const original = await documentCodec(runtime, "write", report, signal);
+  const notes = await documentCodec(
+    runtime,
+    "write",
+    Buffer.from("下周复核"),
+    signal,
+    "docx",
+  );
+  const chart = execFileSync(
+    runtime.executable,
+    [
+      "-I",
+      "-B",
+      "-c",
+      `
+import sys
+sys.path.insert(0, "packages")
+from pptx import Presentation
+from pptx.chart.data import CategoryChartData
+from pptx.enum.chart import XL_CHART_TYPE
+from pptx.util import Inches
+deck = Presentation()
+slide = deck.slides.add_slide(deck.slide_layouts[5])
+data = CategoryChartData()
+data.categories = ["Q1"]
+data.add_series("Accepted", [12])
+slide.shapes.add_chart(XL_CHART_TYPE.COLUMN_CLUSTERED, Inches(1), Inches(1), Inches(4), Inches(3), data)
+deck.save(sys.stdout.buffer)
+`,
+    ],
+    { cwd: runtime.cwd, timeout: 15_000, windowsHide: true },
+  );
+
+  await fixture(async (_file, dir) => {
+    const source = join(dir, "原始进展.pptx");
+    const notesFile = join(dir, "复核记录.docx");
+    const withChart = join(dir, "原始图表.pptx");
+    const output = join(dir, "验收汇报.pptx");
+    await writeFile(source, original);
+    await writeFile(notesFile, notes);
+    await writeFile(withChart, chart);
+    const local = new LocalFiles(async () => 7);
+    const generate = async (input: string, signal: AbortSignal) => {
+      assert.deepEqual(JSON.parse(input), [
+        { name: "原始进展.pptx", text: "[Slide 1]\n验收进展\n本周完成 12 项" },
+        { name: "复核记录.docx", text: "下周复核" },
+      ]);
+      return documentCodec(runtime, "write", report, signal);
+    };
+    const create = async (...paths: string[]) => {
+      const scopes = await local.select(
+        { ...session, kind: "files" },
+        async () => paths,
+      );
+      return local.createArtifact(
+        {
+          ...session,
+          ids: scopes.map(({ id }) => id),
+          instruction: "整理验收进展",
+        },
+        async () => output,
+        generate,
+        (...args) => publishDocument(runtime, ...args),
+        async (bytes, signal, format) =>
+          (
+            await documentCodec(runtime, "read", bytes, signal, format)
+          ).toString(),
+        "pptx",
+      );
+    };
+    await assert.rejects(create(withChart), /LOCAL_PPTX_UNSUPPORTED_CHART/);
+    await assert.rejects(readFile(output), { code: "ENOENT" });
+    assert.equal((await create(source, notesFile))?.name, "验收汇报.pptx");
+    const extracted = await documentCodec(
+      runtime,
+      "read",
+      await readFile(output),
+      signal,
+    );
+    assert.match(extracted.toString(), /验收进展\n本周完成 12 项/);
+    assert.deepEqual(await readFile(source), original);
+    assert.deepEqual(await readFile(notesFile), notes);
+    assert.deepEqual(await readFile(withChart), chart);
+    assert.deepEqual(
+      (await readdir(dir)).sort(),
+      [
+        "原始图表.pptx",
+        "原始进展.pptx",
+        "复核记录.docx",
+        "资料.txt",
+        "验收汇报.pptx",
+      ].sort(),
+    );
   });
 });
 

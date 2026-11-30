@@ -82,13 +82,43 @@ def test_worker_rejects_chart_instead_of_returning_only_the_slide_title(
     assert result == {"error": "PPTX_UNSUPPORTED_CHART"}
 
 
-def test_worker_creates_native_editable_shapes():
+def test_worker_creates_and_publishes_native_editable_shapes(tmp_path):
     code, result = run_worker(
         "create",
         '{"slides":[{"title":"项目汇报","bullets":["已完成 12 项","本周验收"]}]}'.encode(),
     )
     assert code == 0
-    deck = Presentation(io.BytesIO(base64.b64decode(result["deck"], validate=True)))
+    document = base64.b64decode(result["deck"], validate=True)
+    directory = tmp_path.resolve()
+    output = directory / "项目汇报.pptx"
+    stat = directory.stat()
+    grant = {
+        "path": str(output),
+        "size": len(document),
+        "dev": str(stat.st_dev & 0xFFFFFFFF if sys.platform == "win32" else stat.st_dev),
+        "ino": str(stat.st_ino & 0xFFFFFFFFFFFFFFFF if sys.platform == "win32" else stat.st_ino),
+    }
+    packet = json.dumps(grant).encode() + b"\n" + document
+
+    def publish(confirmation):
+        response = subprocess.run(
+            [sys.executable, "-I", str(RUNNER.parents[1] / "docx/runner.py"), "publish-pptx"],
+            input=packet + confirmation,
+            capture_output=True,
+            timeout=15,
+            check=True,
+        )
+        handshake, result = response.stdout.split(b"\n", 1)
+        assert handshake == b"ready"
+        return json.loads(result)
+
+    assert publish(b"") == {"cancelled": True}
+    assert not list(directory.iterdir())
+    assert publish(b"1").keys() == {"dev", "ino"}
+    assert output.read_bytes() == document
+    assert publish(b"1") == {"error": "LOCAL_PPTX_EXISTS"}
+    assert list(directory.iterdir()) == [output]
+    deck = Presentation(output)
     slide = deck.slides[0]
     assert slide.shapes.title.text == "项目汇报"
     assert slide.placeholders[1].text == "已完成 12 项\n本周验收"

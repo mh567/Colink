@@ -13,10 +13,18 @@ export async function documentRuntime(
 ) {
   try {
     const launch = await portableLaunch(portable);
-    const runner = join(launch.cwd, "docx", "runner.py");
-    if ((await realpath(runner)) !== runner || !(await lstat(runner)).isFile())
-      throw new Error("invalid-runner");
-    return { ...launch, runner, format };
+    const checkedRunner = async (name: string) => {
+      const runner = join(launch.cwd, name, "runner.py");
+      if (
+        (await realpath(runner)) !== runner ||
+        !(await lstat(runner)).isFile()
+      )
+        throw new Error("invalid-runner");
+      return runner;
+    };
+    const publisher = await checkedRunner("docx");
+    const runner = format === "pptx" ? await checkedRunner("pptx") : publisher;
+    return { ...launch, publisher, runner, format };
   } catch {
     throw new Error(`LOCAL_${format.toUpperCase()}_RUNTIME_MISSING`);
   }
@@ -29,24 +37,27 @@ export async function documentCodec(
   mode: "read" | "write",
   input: Buffer,
   signal: AbortSignal,
+  format = launch.format,
 ): Promise<Buffer> {
-  const prefix = `LOCAL_${launch.format.toUpperCase()}`;
+  const prefix = `LOCAL_${format.toUpperCase()}`;
   const errorCode =
     mode === "read" ? `${prefix}_INVALID_FILE` : `${prefix}_GENERATION_FAILED`;
-  const command = launch.format === "xlsx" ? `xlsx-${mode}` : mode;
+  const command =
+    format === "xlsx"
+      ? `xlsx-${mode}`
+      : format === "pptx" && mode === "write"
+      ? "create"
+      : mode;
+  const runner = format === "docx" ? launch.publisher : launch.runner;
   signal.throwIfAborted();
   return new Promise((resolve, reject) => {
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(20_000)]);
-    const child = spawn(
-      launch.executable,
-      ["-I", "-B", launch.runner, command],
-      {
-        cwd: launch.cwd,
-        signal: deadline,
-        windowsHide: true,
-        stdio: ["pipe", "pipe", "ignore"],
-      },
-    );
+    const child = spawn(launch.executable, ["-I", "-B", runner, command], {
+      cwd: launch.cwd,
+      signal: deadline,
+      windowsHide: true,
+      stdio: ["pipe", "pipe", "ignore"],
+    });
     const chunks: Buffer[] = [];
     let length = 0;
     child.stdout.on("data", (chunk: Buffer) => {
@@ -62,18 +73,48 @@ export async function documentCodec(
       failed = true;
     });
     child.on("close", (code) => {
-      if (
-        failed ||
-        deadline.aborted ||
-        code !== 0 ||
-        !length ||
-        length > MAX_BYTES
-      )
+      if (failed || deadline.aborted || !length || length > MAX_BYTES) {
         reject(new Error(errorCode));
-      else resolve(Buffer.concat(chunks, length));
+        return;
+      }
+      const output = Buffer.concat(chunks, length);
+      if (format === "pptx") {
+        try {
+          resolve(pptxCodecResult(output, mode, code, errorCode));
+        } catch (error) {
+          reject(error);
+        }
+      } else if (code === 0) resolve(output);
+      else reject(new Error(errorCode));
     });
     child.stdin.end(input);
   });
+}
+
+function pptxCodecResult(
+  output: Buffer,
+  mode: "read" | "write",
+  code: number | null,
+  errorCode: string,
+): Buffer {
+  let result: { text?: string; deck?: string; error?: string };
+  try {
+    result = JSON.parse(output.toString("utf8"));
+  } catch {
+    throw new Error(errorCode);
+  }
+  if (result?.error === "PPTX_RUNTIME_UNAVAILABLE")
+    throw new Error("LOCAL_PPTX_RUNTIME_MISSING");
+  if (result?.error === "PPTX_UNSUPPORTED_CHART")
+    throw new Error("LOCAL_PPTX_UNSUPPORTED_CHART");
+  if (result?.error === "PPTX_INVALID_REPORT")
+    throw new Error("LOCAL_PPTX_INVALID_REPORT");
+  if (result?.error === "PPTX_SOURCE_LIMIT")
+    throw new Error("LOCAL_SCOPE_LIMIT");
+  const value = mode === "read" ? result?.text : result?.deck;
+  if (code !== 0 || typeof value !== "string" || !value.trim())
+    throw new Error(errorCode);
+  return Buffer.from(value, mode === "read" ? "utf8" : "base64");
 }
 
 export function publishDocument(
@@ -83,7 +124,8 @@ export function publishDocument(
   signal: AbortSignal,
   authorize: (commit: () => void) => Promise<void>,
 ): ReturnType<ArtifactPublisher> {
-  const command = runtime.format === "xlsx" ? "publish-xlsx" : "publish";
+  const command =
+    runtime.format === "docx" ? "publish" : `publish-${runtime.format}`;
   const errorCode = `LOCAL_${runtime.format.toUpperCase()}_SAVE_FAILED`;
   const metadata = JSON.stringify({
     path: output.path,
@@ -95,7 +137,7 @@ export function publishDocument(
   return new Promise((resolve, reject) => {
     const child = spawn(
       runtime.executable,
-      ["-I", "-B", runtime.runner, command],
+      ["-I", "-B", runtime.publisher, command],
       {
         cwd: runtime.cwd,
         windowsHide: true,

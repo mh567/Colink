@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router-dom";
+import type { DocumentFormat } from "../../../api/desktop";
 import {
   Send,
   Square,
@@ -181,6 +182,7 @@ interface ChatInputActionsRowProps {
   onFileSelect: () => void;
   onFolderSelect: () => void;
   localFilesAvailable?: boolean;
+  localDocumentFormats?: DocumentFormat[];
   localFilesBusy?: boolean;
   localFilesDisabled?: boolean;
   onLocalFileSelect?: () => void;
@@ -245,6 +247,7 @@ export default function ChatInputActionsRow({
   onFileSelect,
   onFolderSelect,
   localFilesAvailable = false,
+  localDocumentFormats = [],
   localFilesBusy = false,
   localFilesDisabled = false,
   onLocalFileSelect,
@@ -1174,10 +1177,16 @@ export default function ChatInputActionsRow({
           <Tooltip
             title={
               localFilesAvailable
-                ? t(
-                    "localFiles.supportedHint",
-                    "Read selected TXT, MD or CSV files for this message",
-                  )
+                ? t("localFiles.supportedHint", {
+                    formats: [
+                      "TXT",
+                      "MD",
+                      "CSV",
+                      ...localDocumentFormats.map((format) =>
+                        format.toUpperCase(),
+                      ),
+                    ].join(" / "),
+                  })
                 : t(
                     "localFiles.desktopRequired",
                     "Use the desktop app to read local files",

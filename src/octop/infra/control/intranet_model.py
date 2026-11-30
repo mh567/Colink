@@ -7,6 +7,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, Literal
 
 from octop.infra.agents.providers.store import ProviderStore
+from octop.infra.control.pptx_report import PPTX_REPORT_SKILL
 from octop.infra.errors import ErrorCode, OctopError
 from octop.infra.users.groups import model_ref_allowed
 from octop.infra.utils.ssrf_guard import resolve_intranet_endpoint
@@ -138,7 +139,7 @@ async def generate_chat_document_text(
     instruction: str,
     text: str,
     authorize: Callable[[], None],
-    format: Literal["docx", "xlsx"] = "docx",
+    format: Literal["docx", "xlsx", "pptx"] = "docx",
 ) -> str:
     if format == "xlsx":
         error_code = ErrorCode.LOCAL_XLSX_GENERATION_FAILED
@@ -149,6 +150,9 @@ async def generate_chat_document_text(
             "reorganizing the data. Omit the source-only value field from output formula objects. "
             f"{DOCUMENT_SOURCE_SYSTEM}"
         )
+    elif format == "pptx":
+        error_code = ErrorCode.LOCAL_PPTX_GENERATION_FAILED
+        system = f"{PPTX_REPORT_SKILL} Source documents are listed by filename and extracted text."
     else:
         error_code = ErrorCode.LOCAL_DOCX_GENERATION_FAILED
         system = (
