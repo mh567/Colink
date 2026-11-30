@@ -67,6 +67,7 @@ export default function ChatLocalFiles({
               "Originals stay on this computer. Only the needed text goes to the enterprise model.",
             )}
           </p>
+          {onCreateXlsx && <p>{t("localFiles.visibleSheets")}</p>}
           {[
             { format: "docx", create: onCreateDocx, Icon: FileText },
             { format: "xlsx", create: onCreateXlsx, Icon: FileSpreadsheet },

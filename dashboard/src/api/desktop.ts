@@ -1,10 +1,13 @@
 import { applyRenewedAccessToken } from "./request";
 
+export type LocalFileAction = "ask" | "docx" | "xlsx";
+
 export interface LocalFileScope {
   id: string;
   name: string;
   path: string;
   kind: "file" | "directory";
+  actions?: readonly LocalFileAction[];
 }
 
 export interface LocalFileIdentity {

@@ -189,6 +189,7 @@ test("XLSX uses selected workbook names without exposing their paths", async () 
       { ...session, kind: "files" },
       async () => paths,
     );
+    assert.deepEqual(scopes.map(({ actions }) => actions), [["xlsx"], ["xlsx"]]);
     const workbook = (amount: number) => ({
       sheets: [{ name: "台账", rows: [[amount]] }],
     });

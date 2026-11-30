@@ -7800,6 +7800,8 @@
     "answerTitle": "Reply from the intranet model",
     "createDocx": "Generate DOCX",
     "createXlsx": "Generate XLSX",
+    "visibleSheets": "Generating XLSX uses visible sheets. Set any sheet you want to include to visible, then save the workbook.",
+    "mixedFormats": "Use XLSX files and other files separately. Remove one type to continue.",
     "documentInstruction": "Enter instructions in the message box (up to 8,000 characters).",
     "cancelDocx": "Cancel generation",
     "openDocx": "Open {{name}}",
@@ -7832,7 +7834,7 @@
       "LOCAL_XLSX_EXISTS": "The destination already exists. Choose a new filename.",
       "LOCAL_XLSX_SAVE_FAILED": "Could not save the XLSX. Check the destination.",
       "LOCAL_XLSX_OPEN_FAILED": "Could not open the XLSX. Check the file and spreadsheet editor.",
-      "LOCAL_XLSX_INVALID_FILE": "Could not read the selected XLSX. Check that the file is intact and contains data.",
+      "LOCAL_XLSX_INVALID_FILE": "Could not read the selected XLSX. Check its visible sheets and formulas.",
       "LOCAL_XLSX_RUNTIME_MISSING": "XLSX support is missing. Install the complete desktop client.",
       "LOCAL_XLSX_GENERATION_FAILED": "Could not generate the XLSX. Check the enterprise model or revise the instructions and retry."
     }

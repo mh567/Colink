@@ -667,6 +667,7 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
         runSlashCommand(slashItem);
         return;
       }
+      if (!localFiles.canAsk) return;
       const ta = textareaRef.current;
       const prevHeight = ta ? ta.getBoundingClientRect().height : 0;
 
@@ -931,8 +932,15 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
       t,
     ]);
 
+    const clientSlashAction = localFiles.canAsk
+      ? undefined
+      : matchSlashCommand(
+          materializeSkillSlashes(text.trim(), skillTokenRefs).trim(),
+        )?.spec.client_action;
     const canSend = Boolean(
       (text.trim() || attachments.length > 0 || localFiles.scopes.length > 0) &&
+        (localFiles.canAsk ||
+          (clientSlashAction && clientSlashAction !== "none")) &&
         !disabled &&
         !uploading &&
         !localFiles.busy,
@@ -989,7 +997,10 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
           <ChatLocalFiles
             scopes={localFiles.scopes}
             busy={localFiles.busy}
-            error={localFiles.error}
+            error={
+              localFiles.error ??
+              (localFiles.incompatible ? t("localFiles.mixedFormats") : null)
+            }
             onRemove={(id) => void localFiles.remove(id)}
             onCancel={localFiles.cancel}
             artifacts={localFiles.artifacts}
@@ -1004,20 +1015,12 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
               uploading
             }
             onCreateDocx={
-              localFiles.docxAvailable &&
-              localFiles.scopes.every(
-                (scope) =>
-                  scope.kind === "directory" || !/\.xlsx$/i.test(scope.name),
-              )
+              localFiles.docxAvailable
                 ? () => void localFiles.createArtifact("docx", text.trim())
                 : undefined
             }
             onCreateXlsx={
-              localFiles.xlsxAvailable &&
-              localFiles.scopes.every(
-                (scope) =>
-                  scope.kind === "directory" || /\.xlsx$/i.test(scope.name),
-              )
+              localFiles.xlsxAvailable
                 ? () => void localFiles.createArtifact("xlsx", text.trim())
                 : undefined
             }

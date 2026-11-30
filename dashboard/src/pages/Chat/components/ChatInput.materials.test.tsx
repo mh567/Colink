@@ -218,7 +218,12 @@ it("organizes a selected XLSX and opens the new workbook in the same conversatio
     localFiles: { ...native, createXlsx, openArtifact },
   };
   native.select.mockResolvedValueOnce([
-    { ...scope, path: "/采购/原始台账.xlsx", name: "原始台账.xlsx" },
+    {
+      ...scope,
+      path: "/采购/原始台账.xlsx",
+      name: "原始台账.xlsx",
+      actions: ["xlsx"],
+    },
   ]);
   const onSend = vi.fn();
   render(composer({ onSend }));
@@ -242,6 +247,34 @@ it("organizes a selected XLSX and opens the new workbook in the same conversatio
   );
   expect(onSend).not.toHaveBeenCalled();
   expect(upload).not.toHaveBeenCalled();
+});
+
+it("prompts employees to separate XLSX from document files before proceeding", async () => {
+  window.colinkDesktop = {
+    localFiles: { ...native, createXlsx: vi.fn(), openArtifact: vi.fn() },
+  };
+  native.select.mockResolvedValueOnce([
+    { ...scope, actions: ["ask", "docx"] },
+    {
+      ...scope,
+      id: "sheet",
+      path: "/selected/ledger.xlsx",
+      name: "ledger.xlsx",
+      actions: ["xlsx"],
+    },
+  ]);
+  render(composer({ initialText: "Summarize" }));
+  await selectLocalFile();
+
+  expect(screen.getByRole("alert")).toHaveTextContent(
+    "Use XLSX files and other files separately.",
+  );
+  expect(screen.getByTitle("Send")).toBeDisabled();
+  expect(native.consume).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Remove ledger.xlsx" }));
+  await waitFor(() => expect(screen.getByTitle("Send")).toBeEnabled());
+  expect(screen.getByRole("button", { name: "Generate DOCX" })).toBeEnabled();
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 });
 
 afterEach(() => {

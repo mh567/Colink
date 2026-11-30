@@ -3,6 +3,7 @@ export interface LocalScope {
   name: string;
   path: string;
   kind: "file" | "directory";
+  actions?: readonly LocalFileAction[];
 }
 
 export interface ScopeSession {
@@ -21,6 +22,7 @@ export interface ScopeConsumption extends ScopeSession {
 }
 
 export type DocumentFormat = "docx" | "xlsx";
+export type LocalFileAction = "ask" | DocumentFormat;
 
 export interface DocumentCreation extends ScopeConsumption {
   instruction: string;

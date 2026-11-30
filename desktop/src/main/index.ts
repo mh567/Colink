@@ -21,7 +21,7 @@ import {
 import { desktopLocale, desktopUpdateMessage } from "../shared/locales.js";
 import { createDataPaths, type DataPaths } from "./data-paths.js";
 import { readConnection, saveConnection } from "./connection-store.js";
-import { LocalFiles } from "./local-files.js";
+import { LocalFiles, localFileExtensions } from "./local-files.js";
 import {
   documentCodec,
   documentRuntime,
@@ -299,7 +299,7 @@ function registerIPC(): void {
             ? [
                 {
                   name: strings.files,
-                  extensions: ["txt", "md", "csv", "docx", "xlsx"],
+                  extensions: localFileExtensions,
                 },
               ]
             : [],

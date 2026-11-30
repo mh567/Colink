@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import ast
 import json
 import math
+import operator
 import os
 import re
 import site
@@ -23,36 +25,58 @@ _MAX_INPUT = 1024 * 1024
 _MAX_TEXT = 60000
 _MAX_CELLS = 10000
 _MAX_SHEETS = 10
+_MAX_REFERENCES = 100_000
+_MAX_FUNCTION_ARGUMENTS = 255
+_MAX_FUNCTION_DEPTH = 64
 _FUNCTIONS = {"SUM(", "AVERAGE(", "MIN(", "MAX(", "COUNT("}
 _REFERENCE = re.compile(r"\$?([A-Za-z]{1,3})\$?([1-9][0-9]{0,4})")
+_NUMBER = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[Ee][+-]?[0-9]+)?")
+_ARITHMETIC = {
+    ast.Add: operator.add,
+    ast.Sub: operator.sub,
+    ast.Mult: operator.mul,
+    ast.Div: operator.truediv,
+    ast.UAdd: operator.pos,
+    ast.USub: operator.neg,
+}
+
+type _Position = tuple[int, int]
+type _Range = tuple[int, int, int, int]
+type _Formula = tuple[ast.expr, list[_Range]]
+type _CellValue = str | float | int | bool | None
 
 
-def _formula_references(formula: str) -> list[tuple[int, int, int, int]]:
+def _parse_formula(formula: str) -> _Formula:
     from openpyxl.formula import Tokenizer
+    from openpyxl.formula.tokenizer import Token
     from openpyxl.utils import column_index_from_string
 
     if not 0 < len(formula) <= 1000 or formula.startswith("="):
         raise ValueError("invalid formula")
-    tokens = Tokenizer(f"={formula}").items
+    parts: list[str] = []
     groups: list[str] = []
-    ranges = []
+    ranges: list[_Range] = []
     expect_operand = True
-    for token in tokens:
+    for token in Tokenizer(f"={formula}").items:
         kind = (token.type, token.subtype)
-        if token.type == "WHITE-SPACE":
+        part = token.value
+        if token.type == Token.WSPACE:
             continue
-        if expect_operand and kind in {("FUNC", "OPEN"), ("PAREN", "OPEN")}:
-            if token.type == "FUNC" and token.value.upper() not in _FUNCTIONS:
-                raise ValueError("unsupported function")
+        if expect_operand and kind in {(Token.FUNC, Token.OPEN), (Token.PAREN, Token.OPEN)}:
+            part = part.upper()
+            if token.type == Token.FUNC:
+                if part not in _FUNCTIONS:
+                    raise ValueError("unsupported function")
+                if groups.count(Token.FUNC) >= _MAX_FUNCTION_DEPTH:
+                    raise ValueError("too many nested functions")
             groups.append(token.type)
-        elif expect_operand and token.type == "OP_PRE" and token.value in "+-":
-            continue
-        elif expect_operand and kind == ("OPERAND", "NUMBER"):
-            if not math.isfinite(float(token.value)):
-                raise ValueError("invalid formula number")
+        elif expect_operand and token.type == Token.OP_PRE and part in {"+", "-"}:
+            pass
+        elif expect_operand and kind == (Token.OPERAND, Token.NUMBER):
+            part = str(_number(part))
             expect_operand = False
-        elif expect_operand and kind == ("OPERAND", "RANGE"):
-            references = token.value.split(":")
+        elif expect_operand and kind == (Token.OPERAND, Token.RANGE):
+            references = part.split(":")
             if len(references) > 2:
                 raise ValueError("invalid formula range")
             positions = []
@@ -67,24 +91,132 @@ def _formula_references(formula: str) -> list[tuple[int, int, int, int]]:
             left, right = sorted((first_col, last_col))
             if bottom * right > _MAX_CELLS:
                 raise ValueError("formula reference out of bounds")
+            part = f"r{len(ranges)}"
             ranges.append((top, bottom, left, right))
             expect_operand = False
-        elif not expect_operand and groups and kind == (groups[-1], "CLOSE"):
+        elif not expect_operand and groups and kind == (groups[-1], Token.CLOSE):
             groups.pop()
         elif not expect_operand and (
-            (token.type == "OP_IN" and token.value in "+-*/")
-            or (groups and groups[-1] == "FUNC" and kind == ("SEP", "ARG"))
+            (token.type == Token.OP_IN and part in {"+", "-", "*", "/"})
+            or (groups and groups[-1] == Token.FUNC and kind == (Token.SEP, Token.ARG))
         ):
             expect_operand = True
         else:
             raise ValueError("unsupported formula")
+        parts.append(part)
     if groups or expect_operand:
         raise ValueError("incomplete formula")
-    return ranges
+    # The allowlisted tokens become an expression tree for precedence, never executable code.
+    return ast.parse(" ".join(parts), mode="eval").body, ranges
+
+
+def _number(value: _CellValue) -> float:
+    if isinstance(value, str) and not _NUMBER.fullmatch(value.strip()):
+        raise ValueError("formula cannot use a non-numeric operand")
+    number = float(value) if value is not None else 0.0
+    if not math.isfinite(number):
+        raise ValueError("non-finite formula result")
+    return number
+
+
+def _positions(reference: _Range) -> Iterator[_Position]:
+    top, bottom, left, right = reference
+    for row in range(top, bottom + 1):
+        for col in range(left, right + 1):
+            yield row, col
+
+
+def _evaluate_formula(formula: _Formula, values: dict[_Position, _CellValue]) -> _CellValue:
+    expression, ranges = formula
+
+    def reference(node: ast.Name) -> Iterator[_CellValue]:
+        return (values.get(position) for position in _positions(ranges[int(node.id[1:])]))
+
+    def evaluate(node: ast.expr) -> _CellValue:
+        if isinstance(node, ast.Constant):
+            return node.value
+        if isinstance(node, ast.Name):
+            items = reference(node)
+            value = next(items)
+            if next(items, ...) is not ...:
+                raise ValueError("formula range requires an aggregate function")
+            return 0 if value is None else value
+        if isinstance(node, ast.BinOp):
+            return _number(
+                _ARITHMETIC[type(node.op)](
+                    _number(evaluate(node.left)), _number(evaluate(node.right))
+                )
+            )
+        if isinstance(node, ast.UnaryOp):
+            return _number(_ARITHMETIC[type(node.op)](_number(evaluate(node.operand))))
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            if len(node.args) > _MAX_FUNCTION_ARGUMENTS:
+                raise ValueError("too many function arguments")
+            numbers = [
+                _number(value)
+                for arg in node.args
+                for value in (reference(arg) if isinstance(arg, ast.Name) else [evaluate(arg)])
+                if type(value) in {int, float}
+            ]
+            match node.func.id:
+                case "SUM":
+                    return math.fsum(numbers)
+                case "AVERAGE":
+                    return math.fsum(numbers) / len(numbers)
+                case "MIN":
+                    return min(numbers, default=0)
+                case "MAX":
+                    return max(numbers, default=0)
+                case "COUNT":
+                    return len(numbers)
+        raise ValueError("unsupported formula expression")
+
+    return evaluate(expression)
+
+
+def _calculate_sheet(
+    formulas: dict[_Position, _Formula],
+    values: dict[_Position, _CellValue],
+    remaining_references: int,
+) -> int:
+    graph: TopologicalSorter[_Position] = TopologicalSorter()
+    for position, (_, ranges) in formulas.items():
+        remaining_references -= sum(
+            (bottom - top + 1) * (right - left + 1) for top, bottom, left, right in ranges
+        )
+        if remaining_references < 0:
+            raise ValueError("workbook exceeds formula reference limit")
+        graph.add(
+            position,
+            *(cell for span in ranges for cell in _positions(span) if cell in formulas),
+        )
+    for position in graph.static_order():
+        values[position] = _evaluate_formula(formulas[position], values)
+    return remaining_references
+
+
+def _display_value(
+    value: _CellValue | date | time | timedelta, number_format: str | None
+) -> _CellValue:
+    if isinstance(value, (date, time)):
+        return value.isoformat()
+    if isinstance(value, timedelta):
+        return str(value)
+    if (
+        type(value) in {int, float}
+        and number_format
+        and re.fullmatch(r"0{2,32}", number_format)
+        and math.isfinite(value)
+        and value == int(value)
+    ):
+        return f"{int(value):0{len(number_format)}d}"
+    return value
 
 
 def _read_workbook(data: bytes) -> bytes:
     from openpyxl import load_workbook
+    from openpyxl.styles.numbers import is_date_format, is_timedelta_format
+    from openpyxl.utils.datetime import from_excel, to_excel
 
     with ZipFile(BytesIO(data)) as package:
         members = package.infolist()
@@ -101,41 +233,52 @@ def _read_workbook(data: bytes) -> bytes:
             raise ValueError("unsupported workbook archive")
     sheets = []
     cells = 0
-    with (
-        closing(load_workbook(BytesIO(data), read_only=True, keep_links=False)) as book,
-        closing(
-            load_workbook(BytesIO(data), read_only=True, data_only=True, keep_links=False)
-        ) as cached,
-    ):
+    remaining_references = _MAX_REFERENCES
+    with closing(load_workbook(BytesIO(data), read_only=True, keep_links=False)) as book:
         if not 0 < len(book.worksheets) <= _MAX_SHEETS:
             raise ValueError("invalid sheet count")
         for sheet in book.worksheets:
-            stored = cached[sheet.title]
+            if sheet.sheet_state != "visible":
+                continue
             # The XLSX dimension hint may understate the actual used area.
             sheet.reset_dimensions()
-            stored.reset_dimensions()
             rows = []
+            formulas: dict[_Position, _Formula] = {}
+            formula_formats: dict[_Position, str] = {}
+            values: dict[_Position, _CellValue] = {}
             width = 1
-            for row, saved_values in zip(sheet.rows, stored.values, strict=True):
+            for row_index, row in enumerate(sheet.rows, start=1):
                 width = max(width, len(row))
-                if cells + (len(rows) + 1) * width > _MAX_CELLS:
+                if cells + row_index * width > _MAX_CELLS:
                     raise ValueError("workbook exceeds cell limit")
-                values = []
-                for cell, value in zip(row, saved_values, strict=True):
-                    if cell.data_type == "f" and value is None:
-                        if not isinstance(cell.value, str) or not cell.value.startswith("="):
+                display_row = []
+                for col_index, cell in enumerate(row, start=1):
+                    position = (row_index, col_index)
+                    value = cell.value
+                    if cell.data_type == "e":
+                        raise ValueError("source cell contains a calculation error")
+                    if cell.data_type == "f":
+                        if not isinstance(value, str) or not value.startswith("="):
                             raise ValueError("unsupported source formula")
-                        formula = cell.value[1:]
-                        _formula_references(formula)
-                        value = {"formula": formula}
-                    if isinstance(value, (date, time)):
-                        value = value.isoformat()
-                    elif isinstance(value, timedelta):
-                        value = str(value)
-                    elif type(value) is int and re.fullmatch(r"0{2,32}", cell.number_format):
-                        value = f"{value:0{len(cell.number_format)}d}"
-                    values.append(value)
-                rows.append(values)
+                        formula = value[1:]
+                        formulas[position] = _parse_formula(formula)
+                        formula_formats[position] = cell.number_format
+                        display_row.append({"formula": formula})
+                        continue
+                    if isinstance(value, (date, time, timedelta)):
+                        values[position] = to_excel(value, book.epoch)
+                    elif value is not None:
+                        values[position] = value
+                    display_row.append(_display_value(value, cell.number_format))
+                rows.append(display_row)
+            remaining_references = _calculate_sheet(formulas, values, remaining_references)
+            for (row_index, col_index), number_format in formula_formats.items():
+                value = values[row_index, col_index]
+                if type(value) in {int, float} and is_date_format(number_format):
+                    value = from_excel(
+                        value, book.epoch, timedelta=is_timedelta_format(number_format)
+                    )
+                rows[row_index - 1][col_index - 1]["value"] = _display_value(value, number_format)
             cells += len(rows) * width
             sheets.append({"name": sheet.title, "rows": rows})
     if not any(value is not None for sheet in sheets for row in sheet["rows"] for value in row):
@@ -148,6 +291,7 @@ def _read_workbook(data: bytes) -> bytes:
 
 def _write_workbook(text: str) -> bytes:
     from openpyxl import Workbook
+    from openpyxl.compat import safe_string
 
     data = json.loads(text)
     if not isinstance(data, dict) or set(data) != {"sheets"}:
@@ -158,7 +302,7 @@ def _write_workbook(text: str) -> bytes:
     book = Workbook()
     book.remove(book.worksheets[0])
     cells = 0
-    reference_count = 0
+    remaining_references = _MAX_REFERENCES
     populated = False
     for sheet in sheets:
         if not isinstance(sheet, dict) or set(sheet) != {"name", "rows"}:
@@ -180,7 +324,8 @@ def _write_workbook(text: str) -> bytes:
         if cells > _MAX_CELLS:
             raise ValueError("workbook exceeds cell limit")
         target = book.create_sheet(name)
-        formulas: dict[tuple[int, int], list[tuple[int, int, int, int]]] = {}
+        formulas: dict[_Position, _Formula] = {}
+        values: dict[_Position, _CellValue] = {}
         for row_index, row in enumerate(rows, start=1):
             for col_index, value in enumerate(row, start=1):
                 if value is None:
@@ -190,37 +335,23 @@ def _write_workbook(text: str) -> bytes:
                 if isinstance(value, str) and len(value) <= 32767:
                     cell.value = value
                     cell.data_type = "s"
+                    values[row_index, col_index] = value
                 elif type(value) in {int, float, bool} and math.isfinite(value):
                     cell.value = value
+                    # Recalculate the serialized number, which can round a tiny denominator to zero.
+                    values[row_index, col_index] = (
+                        value if isinstance(value, bool) else float(safe_string(value))
+                    )
                 elif (
                     isinstance(value, dict)
                     and set(value) == {"formula"}
                     and isinstance(value["formula"], str)
                 ):
-                    references = _formula_references(value["formula"])
-                    reference_count += sum(
-                        (bottom - top + 1) * (right - left + 1)
-                        for top, bottom, left, right in references
-                    )
-                    if reference_count > 100_000:
-                        raise ValueError("workbook exceeds formula reference limit")
-                    formulas[(row_index, col_index)] = references
+                    formulas[row_index, col_index] = _parse_formula(value["formula"])
                     cell.value = f"={value['formula']}"
                 else:
                     raise ValueError("invalid cell data")
-        graph: TopologicalSorter[tuple[int, int]] = TopologicalSorter()
-        for position, references in formulas.items():
-            graph.add(
-                position,
-                *(
-                    (row, col)
-                    for top, bottom, left, right in references
-                    for row in range(top, bottom + 1)
-                    for col in range(left, right + 1)
-                    if (row, col) in formulas
-                ),
-            )
-        graph.prepare()
+        remaining_references = _calculate_sheet(formulas, values, remaining_references)
     if not populated:
         raise ValueError("empty workbook")
     output = BytesIO()

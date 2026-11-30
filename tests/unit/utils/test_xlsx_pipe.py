@@ -3,7 +3,10 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+from datetime import datetime
+from io import BytesIO
 from pathlib import Path
+from zipfile import ZipFile
 
 import pytest
 from openpyxl import Workbook, load_workbook
@@ -69,7 +72,10 @@ def test_chinese_xlsx_is_extracted_and_published_as_a_new_editable_workbook(tmp_
     assert result["B4"].value == "=SUM(B2:B3)"
     reread = run_codec("xlsx-read", output.read_bytes())
     assert reread.returncode == 0, reread.stderr
-    assert json.loads(reread.stdout)["sheets"][0]["rows"][3] == ["总计", {"formula": "SUM(B2:B3)"}]
+    assert json.loads(reread.stdout)["sheets"][0]["rows"][3] == [
+        "总计",
+        {"formula": "SUM(B2:B3)", "value": 200},
+    ]
     assert json.loads(run_codec("publish-xlsx", payload).stdout.splitlines()[-1]) == {
         "error": "LOCAL_XLSX_EXISTS"
     }
@@ -84,9 +90,110 @@ def test_chinese_xlsx_is_extracted_and_published_as_a_new_editable_workbook(tmp_
     assert (folder.with_name("移走的目录") / output.name).read_bytes() == generated.stdout
 
 
+def test_xlsx_recalculates_source_formulas_and_excludes_hidden_sheets() -> None:
+    book = Workbook()
+    book.calculation.calcMode = "manual"
+    sheet = book.active
+    assert sheet is not None
+    sheet.title = "采购台账"
+    sheet.append([125, 100, "=SUM(A1:B1)"])
+    for state in ("hidden", "veryHidden"):
+        private = book.create_sheet(f"内部备注-{state}")
+        private["A1"] = "不发送"
+        private.sheet_state = state
+    original = BytesIO()
+    book.save(original)
+    stale = BytesIO()
+    with ZipFile(original) as source, ZipFile(stale, "w") as target:
+        for name in source.namelist():
+            data = source.read(name)
+            if name == "xl/worksheets/sheet1.xml":
+                data = data.replace(b"<v></v>", b"<v>200</v>")
+            target.writestr(name, data)
+    assert load_workbook(stale, data_only=True)["采购台账"]["C1"].value == 200
+
+    extracted = run_codec("xlsx-read", stale.getvalue())
+    assert extracted.returncode == 0
+    assert json.loads(extracted.stdout) == {
+        "sheets": [
+            {
+                "name": "采购台账",
+                "rows": [
+                    [
+                        125,
+                        100,
+                        {
+                            "formula": "SUM(A1:B1)",
+                            "value": 225,
+                        },
+                    ]
+                ],
+            }
+        ],
+    }
+
+
+def test_xlsx_writes_editable_arithmetic_and_recalculates_formula_dependencies() -> None:
+    formulas = ["A1+B1", "A1-B1", "A1*B1", "A1/B1", "-A1", "C1+B1*-(D1-6)"]
+    rows = [[12, 3, *({"formula": formula} for formula in formulas)]]
+    data = {"sheets": [{"name": "汇总", "rows": rows}]}
+    result = run_codec("xlsx-write", json.dumps(data).encode())
+    assert result.returncode == 0
+    assert list(load_workbook(BytesIO(result.stdout))["汇总"].values) == [
+        (12, 3, *(f"={formula}" for formula in formulas))
+    ]
+    reread = run_codec("xlsx-read", result.stdout)
+    assert reread.returncode == 0
+    cells = json.loads(reread.stdout)["sheets"][0]["rows"][0][2:]
+    assert [cell["value"] for cell in cells] == [15, 9, 36, 4, -12, 6]
+
+
+def test_xlsx_extraction_keeps_display_values_for_calculated_dates_and_codes() -> None:
+    book = Workbook()
+    sheet = book.active
+    assert sheet is not None
+    sheet.append([datetime(2026, 11, 30), "=A1+7", 6, "=C1+1"])
+    sheet["B1"].number_format = "yyyy-mm-dd"
+    sheet["D1"].number_format = "0000"
+    source = BytesIO()
+    book.save(source)
+
+    extracted = run_codec("xlsx-read", source.getvalue())
+    assert extracted.returncode == 0
+    assert json.loads(extracted.stdout)["sheets"][0]["rows"][0] == [
+        "2026-11-30T00:00:00",
+        {"formula": "A1+7", "value": "2026-12-07T00:00:00"},
+        6,
+        {"formula": "C1+1", "value": "0007"},
+    ]
+
+
+@pytest.mark.parametrize(
+    ("formula", "inputs"),
+    [
+        ("AVERAGE(A1:B1)", ["甲", "乙"]),
+        ("A1/B1", [10, 0]),
+        ("A1+B1", ["甲", 1]),
+        ("1/(A1-1)", [1.0000000000000002]),
+    ],
+)
+def test_xlsx_refuses_calculation_errors(formula: str, inputs: list) -> None:
+    data = {"sheets": [{"name": "汇总", "rows": [[*inputs, {"formula": formula}]]}]}
+    result = run_codec("xlsx-write", json.dumps(data).encode())
+    assert result.returncode == 2
+    assert not result.stdout
+
+
 @pytest.mark.parametrize(
     "formula",
-    ['HYPERLINK("https://example.com")', "其他表!A1", "SUM(A10000:Z1)", "SUM(A1:A2)"],
+    [
+        'HYPERLINK("https://example.com")',
+        "其他表!A1",
+        "SUM(A10000:Z1)",
+        "SUM(A1:A2)",
+        "SUM(" + ",".join(["1"] * 256) + ")",
+        "SUM(" * 65 + "1" + ")" * 65,
+    ],
 )
 def test_xlsx_refuses_unsupported_formulas(formula: str) -> None:
     data = {"sheets": [{"name": "汇总", "rows": [[{"formula": formula}]]}]}

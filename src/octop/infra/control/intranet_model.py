@@ -144,8 +144,9 @@ async def generate_chat_document_text(
         error_code = ErrorCode.LOCAL_XLSX_GENERATION_FAILED
         system = (
             f"{XLSX_RESULT_SYSTEM}"
-            "Source data lists workbooks by filename. A source cell can contain an unevaluated "
-            "formula object; use its referenced cells and adjust references if reorganizing the data. "
+            "Source data lists workbooks by filename. A source formula cell includes its locally "
+            "calculated value. Use that value for analysis and adjust formula references if "
+            "reorganizing the data. Omit the source-only value field from output formula objects. "
             f"{DOCUMENT_SOURCE_SYSTEM}"
         )
     else:

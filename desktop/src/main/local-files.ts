@@ -15,6 +15,7 @@ import type {
   DocumentFormat,
   LocalContext,
   LocalArtifact,
+  LocalFileAction,
   LocalScope,
   ScopeConsumption,
   ScopeSelection,
@@ -34,6 +35,23 @@ export type ArtifactPublisher = (
 const MAX_FILES = 20;
 const MAX_BYTES = 1024 * 1024;
 const MAX_CHARACTERS = 60_000;
+const FILE_ACTIONS: Readonly<
+  Partial<Record<string, readonly LocalFileAction[]>>
+> = {
+  ".txt": ["ask", "docx"],
+  ".md": ["ask", "docx"],
+  ".csv": ["ask", "docx"],
+  ".docx": ["docx"],
+  ".xlsx": ["xlsx"],
+};
+
+export const localFileExtensions = Object.keys(FILE_ACTIONS).map((ext) =>
+  ext.slice(1),
+);
+
+function fileActions(path: string): readonly LocalFileAction[] {
+  return FILE_ACTIONS[extname(path).toLowerCase()] ?? [];
+}
 
 function fail(code: string): never {
   throw new Error(code);
@@ -200,11 +218,15 @@ export class LocalFiles {
         const canonical = await realpath(path);
         const current = await lstat(canonical);
         if (!sameFile(stat, current)) fail("LOCAL_SCOPE_UNSAFE_PATH");
+        const actions =
+          request.kind === "files" ? fileActions(canonical) : undefined;
+        if (actions?.length === 0) fail("LOCAL_SCOPE_UNSUPPORTED_FILE");
         selected.push({
           id: randomUUID(),
           name: basename(canonical),
           path: canonical,
           kind: request.kind === "files" ? "file" : "directory",
+          actions,
           device: stat.dev,
           inode: stat.ino,
         });
@@ -250,13 +272,7 @@ export class LocalFiles {
       for (const name of (await readdir(path)).sort())
         await this.collect(scope, join(path, name), files, generation, format);
     } else if (stat.isFile()) {
-      if (
-        !(
-          format === "xlsx"
-            ? [".xlsx"]
-            : [".txt", ".md", ".csv", ...(format === "docx" ? [".docx"] : [])]
-        ).includes(extname(path).toLowerCase())
-      )
+      if (!fileActions(path).includes(format ?? "ask"))
         fail("LOCAL_SCOPE_UNSUPPORTED_FILE");
       if (stat.size > MAX_BYTES || files.length >= MAX_FILES)
         fail("LOCAL_SCOPE_LIMIT");

@@ -4,6 +4,7 @@ import {
   askLocalMaterial,
   desktopLocalFiles,
   type LocalArtifact,
+  type LocalFileAction,
   type LocalFileScope,
 } from "../../../api/desktop";
 import {
@@ -390,11 +391,27 @@ export function useChatLocalFiles(
     if (!threadId) setDraftRevision((previous) => previous + 1);
   };
 
+  const supports = (action: LocalFileAction) =>
+    scopes.every(
+      (scope) =>
+        scope.kind === "directory" ||
+        // Earlier desktop clients only offered local text and DOCX files.
+        (scope.actions?.includes(action) ?? action !== "xlsx"),
+    );
+  const canAsk = supports("ask");
+  const canCreateDocx = supports("docx");
+  const canCreateXlsx = supports("xlsx");
+
   return {
     available: !!native,
+    canAsk,
+    incompatible: !canAsk && !canCreateDocx && !canCreateXlsx,
     docxAvailable:
-      !!native?.createDocx && !!(native.openArtifact ?? native.openDocx),
-    xlsxAvailable: !!native?.createXlsx && !!native.openArtifact,
+      canCreateDocx &&
+      !!native?.createDocx &&
+      !!(native.openArtifact ?? native.openDocx),
+    xlsxAvailable:
+      canCreateXlsx && !!native?.createXlsx && !!native.openArtifact,
     scopes,
     busy,
     error,
