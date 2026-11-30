@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -13,15 +13,25 @@ _MAX_DECISIONS = 16
 _MAX_DECISION_MESSAGE_CHARS = 8000
 
 
-class LocalDocxBody(BaseModel):
+class LocalMaterialBody(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
-    instruction: str = Field(min_length=1, max_length=8000)
+    instruction: str = Field(default="", max_length=8000)
     text: str = Field(min_length=1, max_length=60000, description="Text extracted on the desktop.")
     thread_id: str | None = Field(default=None, min_length=1, max_length=128)
 
 
-class LocalDocxText(BaseModel):
+class LocalMaterialQuestion(LocalMaterialBody):
+    attachments: list[
+        Annotated[str, Field(max_length=512, pattern=r"^inbound/[0-9]+_[^/\\:\x00]+$")]
+    ] = Field(default_factory=list, max_length=500)
+
+
+class LocalDocxBody(LocalMaterialBody):
+    instruction: str = Field(min_length=1, max_length=8000)
+
+
+class LocalMaterialText(BaseModel):
     text: str
 
 

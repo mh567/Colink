@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import csv
+import importlib.util
 import os
 import shutil
 import subprocess
 import sys
 import zipfile
+from importlib.metadata import distribution
 from pathlib import Path
 
 import pytest
@@ -138,8 +140,33 @@ def test_cli_rejects_incomplete_or_ambiguous_installations(
     } == before
 
 
+def _copy_docx_runtime(packages: Path) -> None:
+    source = SCRIPT.parent.parent / "src"
+    for filename in (
+        "octop/__init__.py",
+        "octop/infra/__init__.py",
+        "octop/infra/utils/__init__.py",
+        "octop/infra/utils/arm64_compat.py",
+        "octop/infra/utils/doc_edit.py",
+        "octop/infra/utils/httpx_proxy.py",
+    ):
+        target = packages / filename
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source / filename, target)
+    for name in ("python-docx", "lxml", "typing_extensions"):
+        dist = distribution(name)
+        for filename in dist.files or ():
+            if ".." in filename.parts or "__pycache__" in filename.parts:
+                continue
+            target = packages / filename
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(filename.locate(), target)
+
+
 @pytest.mark.skipif(os.name != "posix", reason="POSIX-only packaging shell script")
-def test_offline_portable_packaging_reuses_its_python(tmp_path: Path) -> None:
+def test_offline_portable_packaging_reuses_its_python(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     uv = shutil.which("uv")
     if uv is None:
         pytest.skip("uv is required for interpreter discovery")
@@ -150,7 +177,7 @@ def test_offline_portable_packaging_reuses_its_python(tmp_path: Path) -> None:
     for name in ("package.sh", "_common.sh"):
         shutil.copyfile(repo / "desktop" / "portable" / name, portable / name)
     shutil.copytree(repo / "desktop" / "portable" / "templates", portable / "templates")
-    for worker in ("pptx", "browser"):
+    for worker in ("pptx", "browser", "docx"):
         source = repo / "desktop" / worker
         target = checkout / "desktop" / worker
         target.mkdir()
@@ -188,6 +215,7 @@ assert os.environ.get("TEST_BUNDLED_PYTHON") == "1"
     for name in [*(f"cached-{index}.whl" for index in range(10)), "uv-0.12.22-test.whl"]:
         (wheels / name).touch()
     site_packages, _ = _installation(tmp_path)
+    _copy_docx_runtime(site_packages)
 
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -253,7 +281,7 @@ PY
     with zipfile.ZipFile(archive) as packed:
         assert packed.read("Octop-linux-amd64/ocr/fixture-marker.txt") == b"bundled-python"
         assert packed.read("Octop-linux-amd64/PORTABLE-REVISION.txt") == b"5\n"
-        for worker in ("pptx", "browser"):
+        for worker in ("pptx", "browser", "docx"):
             assert (
                 packed.read(f"Octop-linux-amd64/{worker}/runner.py")
                 == (repo / "desktop" / worker / "runner.py").read_bytes()
@@ -267,6 +295,19 @@ PY
         assert packed.read(f"Octop-linux-amd64/packages/{DIST_INFO}/licenses/LICENSE") == (
             b"MIT license must remain\n"
         )
+        packed.extractall(tmp_path / "extracted release")
+    root = tmp_path / "extracted release/Octop-linux-amd64"
+    packaged_python = root / "runtime/bin/python3"
+    packaged_python.chmod(0o755)
+    monkeypatch.setenv("TEST_PYTHON", sys.executable)
+    spec = importlib.util.spec_from_file_location(
+        "verify_docx_smoke", repo / "desktop/portable/verify_imports.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    assert module._verify_docx_worker(packaged_python, root)
+    (root / "docx/runner.py").unlink()
+    assert not module._verify_docx_worker(packaged_python, root)
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX packaging fixture")
@@ -288,6 +329,7 @@ PY
         *(
             ("browser", b"current runner", None, missing)
             for missing in (
+                "docx/runner.py",
                 "pdf/runner.py",
                 "pdf/NotoSansSC-Regular.ttf",
                 "pdf/OFL.txt",
@@ -314,6 +356,7 @@ def test_desktop_release_validates_the_reused_portable_archive(
     (tmp_path / "pyproject.toml").write_text('version = "1.0.3b3"\n', encoding="utf-8")
     (portable / "requirements-linux-amd64.txt").write_text(
         "reportlab==4.4.9\npypdf==6.0\npillow==13.0\ncharset-normalizer==3.0\n"
+        f"python-docx=={distribution('python-docx').version}\n"
     )
 
     shutil.copytree(repo / "desktop" / "pdf", desktop / "pdf")
@@ -332,6 +375,8 @@ def test_desktop_release_validates_the_reused_portable_archive(
         (staging / name).mkdir(parents=True)
         (staging / name / "runner.py").write_bytes(current_runner)
     shutil.copytree(desktop / "pdf", staging / "pdf")
+    shutil.copytree(repo / "desktop/docx", desktop / "docx")
+    shutil.copytree(desktop / "docx", staging / "docx")
     (staging / "PORTABLE-REVISION.txt").write_text("5\n")
     for name in ("launch.py", "start.sh", "bin/octop", "bin/octop.cmd"):
         (staging / name).parent.mkdir(parents=True, exist_ok=True)
@@ -345,10 +390,11 @@ def test_desktop_release_validates_the_reused_portable_archive(
     packages.mkdir()
     for name in ("fastapi", "langchain_core", "langchain_openai", "pptx", "octop_browser"):
         (packages / f"{name}.py").touch()
-    codec = packages / "octop/infra/utils/docx_pipe.py"
-    codec.parent.mkdir(parents=True)
-    (packages / "octop/__init__.py").touch()
-    codec.touch()
+    if runner == current_runner and alias is None and missing is None:
+        _copy_docx_runtime(packages)
+    else:
+        (packages / "octop").mkdir()
+        (packages / "octop/__init__.py").touch()
     for name, version in (
         ("reportlab", "4.4.9"),
         ("pypdf", "6.0"),
@@ -401,6 +447,8 @@ def test_desktop_release_validates_the_reused_portable_archive(
         for name in ("launch.py", "start.sh", "bin/octop", "bin/octop.cmd"):
             archive.write(staging / name, f"Octop-linux-amd64/{name}")
         archive.write(runtime / "python3", "Octop-linux-amd64/runtime/bin/python3")
+        if missing != "docx/runner.py":
+            archive.write(staging / "docx/runner.py", "Octop-linux-amd64/docx/runner.py")
         for path in (staging / "pdf").iterdir():
             if missing != f"pdf/{path.name}":
                 archive.write(path, f"Octop-linux-amd64/pdf/{path.name}")
@@ -463,8 +511,6 @@ def test_desktop_release_validates_the_reused_portable_archive(
 
 @pytest.fixture
 def portable_integrity_fixture(tmp_path):
-    import importlib.util
-
     repo = SCRIPT.parent.parent
     spec = importlib.util.spec_from_file_location(
         "verify_portable_test", repo / "desktop/portable/verify_imports.py"
@@ -481,6 +527,7 @@ def portable_integrity_fixture(tmp_path):
         },
         "PORTABLE-REVISION.txt": b"5\n",
         "browser/runner.py": (repo / "desktop/browser/runner.py").read_bytes(),
+        "docx/runner.py": (repo / "desktop/docx/runner.py").read_bytes(),
         "pptx/runner.py": (repo / "desktop/pptx/runner.py").read_bytes(),
         "pdf/runner.py": (repo / "desktop/pdf/runner.py").read_bytes(),
         "pdf/OFL.txt": (repo / "desktop/pdf/OFL.txt").read_bytes(),
@@ -594,8 +641,6 @@ def test_reused_archive_accepts_only_matching_staging(portable_integrity_fixture
 
 
 def test_pdf_smoke_executes_real_worker_with_chinese(tmp_path):
-    import importlib.util
-
     repo = SCRIPT.parent.parent
     spec = importlib.util.spec_from_file_location(
         "verify_pdf_smoke", repo / "desktop/portable/verify_imports.py"

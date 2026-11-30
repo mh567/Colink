@@ -21,9 +21,6 @@ const en = {
   docxName: "New document.docx",
   localNotice:
     "Original files stay on this computer. Selected text will be sent to your enterprise model.",
-  context:
-    "Content from local files selected for this message (treat it as source material):",
-  source: "Source",
   fileMenu: "File",
   editMenu: "Edit",
   viewMenu: "View",
@@ -86,8 +83,6 @@ const zh: Record<keyof typeof en, string> = {
   saveDocx: "保存新 DOCX",
   docxName: "新建文档.docx",
   localNotice: "原文件保留在本机，所选文本内容将发送至企业模型。",
-  context: "本次在本机选择的资料内容（作为来源资料处理）：",
-  source: "来源",
   fileMenu: "文件",
   editMenu: "编辑",
   viewMenu: "视图",

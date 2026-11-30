@@ -9,10 +9,12 @@ from zipfile import ZipFile
 
 from docx import Document
 
+RUNNER = Path(__file__).resolve().parents[3] / "desktop" / "docx" / "runner.py"
+
 
 def run_codec(mode: str, data: bytes) -> subprocess.CompletedProcess[bytes]:
     return subprocess.run(
-        [sys.executable, "-B", "-m", "octop.infra.utils.docx_pipe", mode],
+        [sys.executable, "-I", "-B", str(RUNNER), mode],
         input=data,
         capture_output=True,
         timeout=20,
@@ -48,21 +50,50 @@ def test_publish_creates_a_new_editable_docx_only_in_the_picked_directory(tmp_pa
     folder.mkdir()
     output = folder / "会议汇总.docx"
     info = folder.stat()
-    metadata = json.dumps(
-        {"path": str(output), "dev": str(info.st_dev), "ino": str(info.st_ino)}
-    ).encode()
     document = run_codec("write", "# 会议汇总\n\n产物正文。".encode()).stdout
-    data = metadata + b"\n" + document
+    metadata = json.dumps(
+        {
+            "path": str(output),
+            "dev": str(info.st_dev),
+            "ino": str(info.st_ino),
+            "size": len(document),
+        }
+    ).encode()
+    data = metadata + b"\n" + document + b"1"
 
     result = run_codec("publish", data)
     assert result.returncode == 0, result.stderr
-    assert not json.loads(result.stdout).get("error")
+    assert result.stdout.startswith(b"ready\n")
+    assert not json.loads(result.stdout.splitlines()[-1]).get("error")
     assert Document(output).paragraphs[1].text == "产物正文。"
 
-    assert json.loads(run_codec("publish", data).stdout) == {"error": "LOCAL_DOCX_EXISTS"}
+    assert json.loads(run_codec("publish", data).stdout.splitlines()[-1]) == {
+        "error": "LOCAL_DOCX_EXISTS"
+    }
     assert output.read_bytes() == document
 
     folder.rename(folder.with_name("旧目录"))
     folder.mkdir()
     assert json.loads(run_codec("publish", data).stdout) == {"error": "LOCAL_SCOPE_UNSAFE_PATH"}
     assert not output.exists()
+
+
+def test_publish_without_commit_permission_leaves_no_file_or_staging(tmp_path: Path) -> None:
+    folder = tmp_path.resolve()
+    output = folder / "cancelled.docx"
+    info = folder.stat()
+    document = run_codec("write", b"Draft").stdout
+    metadata = json.dumps(
+        {
+            "path": str(output),
+            "dev": str(info.st_dev),
+            "ino": str(info.st_ino),
+            "size": len(document),
+        }
+    ).encode()
+
+    result = run_codec("publish", metadata + b"\n" + document)
+
+    assert result.returncode == 0, result.stderr
+    assert not list(folder.iterdir())
+    assert result.stdout.splitlines() == [b"ready", b'{"cancelled":true}']

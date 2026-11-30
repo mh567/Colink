@@ -4,19 +4,26 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
-from octop.api.common.agent import assert_agent_access
+from octop.api.common.agent import assert_agent_access, require_agent_owner_row
 from octop.api.common.private_body import PrivateBodyRoute
+from octop.api.common.workspace import require_agent_workspace
 from octop.api.deps import authenticate_request, current_user, get_server
 from octop.api.routers.chat.history import _require_thread
-from octop.api.routers.chat.models import HitlResumeBody, LocalDocxBody, LocalDocxText, PolishBody
+from octop.api.routers.chat.models import (
+    HitlResumeBody,
+    LocalDocxBody,
+    LocalMaterialQuestion,
+    LocalMaterialText,
+    PolishBody,
+)
 from octop.api.routers.chat.sse import format_sse
-from octop.i18n import error_message
+from octop.i18n import error_message, tr
 from octop.i18n.domains.slash import tr as slash_tr
 from octop.i18n.domains.stream import format_stream_error
 from octop.infra.agents.experts.catalog import (
@@ -30,7 +37,8 @@ from octop.infra.agents.experts.catalog import (
 from octop.infra.agents.settings.profile import welcome_from_row
 from octop.infra.agents.teams import is_team_agent
 from octop.infra.agents.teams.welcome import team_host_welcome_payload
-from octop.infra.control.intranet_model import generate_chat_docx_text
+from octop.infra.control.intranet_model import generate_chat_docx_text, request_active_intranet_text
+from octop.infra.control.local_material import LOCAL_MATERIAL_SYSTEM, build_local_material_prompt
 from octop.infra.errors import ErrorCode
 from octop.infra.gateway.hitl.coordinator import (
     HitlChannelCoordinator,
@@ -40,11 +48,48 @@ from octop.infra.gateway.hitl.coordinator import (
 from octop.infra.gateway.hitl.format import normalize_hitl_request
 from octop.infra.gateway.hitl.store import HitlApprovalExpired, HitlPendingRecord
 from octop.infra.text_assist import require_host_models, run_text_assist
-from octop.infra.utils.locale import normalize_locale, resolve_request_locale
+from octop.infra.utils.locale import normalize_locale, resolve_locale, resolve_request_locale
 
 router = APIRouter()
 private_body_router = APIRouter(route_class=PrivateBodyRoute)
 logger = logging.getLogger(__name__)
+
+
+def _authorize_local_material(
+    request: Request, server: Any, agent_id: str, thread_id: str | None
+) -> None:
+    user = authenticate_request(request, server)
+    if thread_id is None:
+        assert_agent_access(server, agent_id, user)
+    else:
+        _require_thread(server, agent_id, thread_id, user, None)
+
+
+async def _run_local_material(
+    request: Request, user: Any, generate: Coroutine[Any, Any, str]
+) -> LocalMaterialText:
+    async def wait_for_disconnect() -> None:
+        while (await request.receive())["type"] != "http.disconnect":
+            pass
+
+    generation = asyncio.create_task(generate)
+    disconnected = asyncio.create_task(wait_for_disconnect())
+    try:
+        done, _ = await asyncio.wait(
+            {generation, disconnected}, return_when=asyncio.FIRST_COMPLETED
+        )
+        if disconnected in done:
+            locale = resolve_locale(
+                user_locale=user.locale, explicit=resolve_request_locale(request)
+            )
+            raise HTTPException(
+                status_code=499, detail=tr("private_requests.client_disconnected", locale)
+            )
+        return LocalMaterialText(text=generation.result())
+    finally:
+        generation.cancel()
+        disconnected.cancel()
+        await asyncio.gather(generation, disconnected, return_exceptions=True)
 
 
 @private_body_router.post(
@@ -57,42 +102,60 @@ async def generate_local_docx(
     request: Request,
     user: Any = Depends(current_user),
     server: Any = Depends(get_server),
-) -> LocalDocxText:
+) -> LocalMaterialText:
     """Accept extracted text only. The desktop owns the file selection and save."""
-
-    def authorize() -> None:
-        active_user = authenticate_request(request, server)
-        if body.thread_id is None:
-            assert_agent_access(server, agent_id, active_user)
-        else:
-            _require_thread(server, agent_id, body.thread_id, active_user, None)
-
-    async def wait_for_disconnect() -> None:
-        while (await request.receive())["type"] != "http.disconnect":
-            pass
-
-    generation = asyncio.create_task(
+    return await _run_local_material(
+        request,
+        user,
         generate_chat_docx_text(
             server.services,
             require_host_models(server),
             user,
             instruction=body.instruction,
             text=body.text,
-            authorize=authorize,
-        )
+            authorize=lambda: _authorize_local_material(request, server, agent_id, body.thread_id),
+        ),
     )
-    disconnected = asyncio.create_task(wait_for_disconnect())
-    try:
-        done, _ = await asyncio.wait(
-            {generation, disconnected}, return_when=asyncio.FIRST_COMPLETED
+
+
+@private_body_router.post(
+    "/agents/{agent_id}/chat/local-material",
+    summary="Answer using local material and the active enterprise model",
+)
+async def answer_local_material(
+    agent_id: str,
+    body: LocalMaterialQuestion,
+    request: Request,
+    user: Any = Depends(current_user),
+    server: Any = Depends(get_server),
+) -> LocalMaterialText:
+    def authorize() -> None:
+        _authorize_local_material(request, server, agent_id, body.thread_id)
+        if body.attachments:
+            require_agent_owner_row(agent_id, user=user, as_user=None, server=server)
+
+    async def answer() -> str:
+        authorize()
+        workspace = (
+            await require_agent_workspace(agent_id, user=user, server=server)
+            if body.attachments
+            else None
         )
-        if disconnected in done:
-            raise HTTPException(status_code=499, detail="Client disconnected")
-        return LocalDocxText(text=generation.result())
-    finally:
-        generation.cancel()
-        disconnected.cancel()
-        await asyncio.gather(generation, disconnected, return_exceptions=True)
+        prompt = await build_local_material_prompt(
+            body.instruction, body.text, body.attachments, workspace
+        )
+        return await request_active_intranet_text(
+            server.services,
+            require_host_models(server),
+            user,
+            prompt=prompt,
+            system=LOCAL_MATERIAL_SYSTEM,
+            authorize=authorize,
+            error_code=ErrorCode.LOCAL_MATERIAL_QUERY_FAILED,
+            operation="local material question",
+        )
+
+    return await _run_local_material(request, user, answer())
 
 
 router.include_router(private_body_router)

@@ -253,7 +253,7 @@ assemble_one() {
   fi
 
   local worker
-  for worker in pptx browser; do
+  for worker in pptx browser docx; do
     mkdir -p "${staging}/${worker}"
     cp "${REPO_ROOT}/desktop/${worker}/runner.py" "${staging}/${worker}/runner.py"
   done

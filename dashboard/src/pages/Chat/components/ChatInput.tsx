@@ -322,7 +322,7 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
     const handleNewChat = () => {
       uploadDialog.current?.destroy();
       clearAttachments();
-      localFiles.clear();
+      localFiles.newConversation();
       onNewChat();
     };
     const handleCancel = () => {
@@ -705,10 +705,26 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
       }
 
       if (localFiles.scopes.length > 0) {
-        void localFiles.consume(wireText, (message) => {
-          onSend(message, attachments.length > 0 ? attachments : undefined);
-          resetComposerAfterSubmit(prevHeight, trimmed);
-        });
+        const uploaded = [];
+        for (const { kind, mediaType, workspacePath } of attachments) {
+          if (
+            kind === "audio" ||
+            kind === "video" ||
+            mediaType?.startsWith("audio/") ||
+            mediaType?.startsWith("video/")
+          ) {
+            antMessage.warning(t("localFiles.unsupportedMedia"));
+            return;
+          }
+          if (!workspacePath) {
+            antMessage.warning(t("apiErrors.ATTACHMENT_UNSUPPORTED_TYPE"));
+            return;
+          }
+          uploaded.push(workspacePath);
+        }
+        void localFiles.ask(wireText, uploaded, () =>
+          resetComposerAfterSubmit(prevHeight, trimmed),
+        );
       } else {
         onSend(wireText, attachments.length > 0 ? attachments : undefined);
         resetComposerAfterSubmit(prevHeight, trimmed);
@@ -962,6 +978,14 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
             onKnowledgeBaseIdsChange={onKnowledgeBaseIdsChange}
             onModelChange={onModelChange}
           />
+          {localFiles.localAnswer && (
+            <section className={styles.localFiles} aria-live="polite">
+              <strong>{t("localFiles.answerTitle")}</strong>
+              <p className={styles.localMaterialAnswer}>
+                {localFiles.localAnswer}
+              </p>
+            </section>
+          )}
           <ChatLocalFiles
             scopes={localFiles.scopes}
             busy={localFiles.busy}
@@ -983,7 +1007,7 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
                 ? () => void localFiles.createDocx(text.trim())
                 : undefined
             }
-            onOpenDocx={() => void localFiles.openDocx()}
+            onOpenDocx={(id) => void localFiles.openDocx(id)}
           />
 
           <div className={styles.inputRow} style={{ position: "relative" }}>

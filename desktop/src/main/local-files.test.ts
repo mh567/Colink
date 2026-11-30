@@ -13,7 +13,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { LocalFiles, type DocxOutput } from "./local-files.js";
+import { LocalFiles, type DocxPublisher } from "./local-files.js";
 
 const session = {
   accessToken: "test-token",
@@ -22,13 +22,20 @@ const session = {
   locale: "zh" as const,
 };
 
-function publishFixture(output: DocxOutput, bytes: Buffer) {
-  const parent = lstatSync(dirname(output.path), { bigint: true });
-  if (parent.dev !== output.parent.dev || parent.ino !== output.parent.ino)
-    throw new Error("LOCAL_SCOPE_UNSAFE_PATH");
-  writeFileSync(output.path, bytes, { flag: "wx" });
+const publishFixture: DocxPublisher = async (
+  output,
+  bytes,
+  _signal,
+  authorize,
+) => {
+  await authorize(() => {
+    const parent = lstatSync(dirname(output.path), { bigint: true });
+    if (parent.dev !== output.parent.dev || parent.ino !== output.parent.ino)
+      throw new Error("LOCAL_SCOPE_UNSAFE_PATH");
+    writeFileSync(output.path, bytes, { flag: "wx" });
+  });
   return lstatSync(output.path, { bigint: true });
-}
+};
 
 test("selected Chinese text is used once without changing or uploading its original", async () => {
   const dir = await realpath(await mkdtemp(join(tmpdir(), "colink-files-")));
@@ -45,7 +52,7 @@ test("selected Chinese text is used once without changing or uploading its origi
       ...session,
       ids: scopes.map((s) => s.id),
     });
-    assert.match(result.text, /下周三提交报告。/);
+    assert.equal(result.text, "下周三提交报告。");
     assert.equal(result.sources[0]?.path, file);
     assert.equal(await readFile(file, "utf8"), "下周三提交报告。");
     await assert.rejects(
@@ -156,6 +163,78 @@ test("DOCX save is blocked when authority is lost, the directory changes, or the
       );
       await assert.rejects(readFile(path), { code: "ENOENT" });
     }
+  });
+});
+
+test("scope cancellation before publication leaves the previous DOCX available", async () => {
+  await fixture(async (file, dir) => {
+    const local = new LocalFiles(async () => 7);
+    const select = async () =>
+      local.select({ ...session, kind: "files" }, async () => [file]);
+    const generate = async () => Buffer.from("test document");
+    const [first] = await select();
+    const firstPath = join(dir, "一.docx");
+    const saved = await local.createDocx(
+      { ...session, ids: [first!.id], instruction: "整理资料" },
+      async () => firstPath,
+      generate,
+      publishFixture,
+    );
+
+    const [second] = await select();
+    const secondPath = join(dir, "二.docx");
+    const cancelled = await local.createDocx(
+      { ...session, ids: [second!.id], instruction: "整理资料" },
+      async () => secondPath,
+      generate,
+      (...args) => {
+        local.clearScopes();
+        return publishFixture(...args);
+      },
+    );
+
+    assert.equal(cancelled, null);
+    await assert.rejects(readFile(secondPath), { code: "ENOENT" });
+    await local.openDocx({ ...session, id: saved!.id }, async (path) => {
+      assert.equal(path, firstPath);
+      return "";
+    });
+    local.clearScopes();
+    await assert.rejects(
+      local.openDocx(
+        { ...session, conversationId: "another-conversation", id: saved!.id },
+        async () => assert.fail("opened in another conversation"),
+      ),
+      /LOCAL_SCOPE_REVOKED/,
+    );
+  });
+});
+
+test("a scope cancellation after publication returns the saved DOCX", async () => {
+  await fixture(async (file, dir) => {
+    const local = new LocalFiles(async () => 7);
+    const [scope] = await local.select(
+      { ...session, kind: "files" },
+      async () => [file],
+    );
+    const path = join(dir, "已保存.docx");
+    const saved = await local.createDocx(
+      { ...session, ids: [scope!.id], instruction: "整理资料" },
+      async () => path,
+      async () => Buffer.from("test document"),
+      async (...args) => {
+        const stat = await publishFixture(...args);
+        local.clearScopes();
+        return stat;
+      },
+    );
+
+    assert.equal(saved?.name, "已保存.docx");
+    assert.equal(await readFile(path, "utf8"), "test document");
+    await local.openDocx({ ...session, id: saved!.id }, async (opened) => {
+      assert.equal(opened, path);
+      return "";
+    });
   });
 });
 

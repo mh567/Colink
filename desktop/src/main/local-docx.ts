@@ -1,16 +1,22 @@
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
+import { lstat, realpath } from "node:fs/promises";
+import { join } from "node:path";
 import type { DocxCreation } from "../shared/bridge.js";
-import type { DocxOutput } from "./local-files.js";
+import type { DocxOutput, DocxPublisher } from "./local-files.js";
 import { portableLaunch } from "./sidecar.js";
 
-const CODEC_BOOTSTRAP =
-  "import runpy, site; site.addsitedir('packages'); runpy.run_module('octop.infra.utils.docx_pipe', run_name='__main__')";
 const MAX_BYTES = 1024 * 1024;
 
 export async function docxRuntime(portable: string) {
-  return portableLaunch(portable).catch(() => {
+  try {
+    const launch = await portableLaunch(portable);
+    const runner = join(launch.cwd, "docx", "runner.py");
+    if ((await realpath(runner)) !== runner || !(await lstat(runner)).isFile())
+      throw new Error("invalid-runner");
+    return { ...launch, runner };
+  } catch {
     throw new Error("LOCAL_DOCX_RUNTIME_MISSING");
-  });
+  }
 }
 
 type Runtime = Awaited<ReturnType<typeof docxRuntime>>;
@@ -28,16 +34,12 @@ export async function docxCodec(
   signal.throwIfAborted();
   return new Promise((resolve, reject) => {
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(20_000)]);
-    const child = spawn(
-      launch.executable,
-      ["-I", "-B", "-c", CODEC_BOOTSTRAP, mode],
-      {
-        cwd: launch.cwd,
-        signal: deadline,
-        windowsHide: true,
-        stdio: ["pipe", "pipe", "ignore"],
-      },
-    );
+    const child = spawn(launch.executable, ["-I", "-B", launch.runner, mode], {
+      cwd: launch.cwd,
+      signal: deadline,
+      windowsHide: true,
+      stdio: ["pipe", "pipe", "ignore"],
+    });
     const chunks: Buffer[] = [];
     let length = 0;
     child.stdout.on("data", (chunk: Buffer) => {
@@ -71,33 +73,88 @@ export function publishDocx(
   runtime: Runtime,
   output: DocxOutput,
   document: Buffer,
-) {
+  signal: AbortSignal,
+  authorize: (commit: () => void) => Promise<void>,
+): ReturnType<DocxPublisher> {
   const metadata = JSON.stringify({
     path: output.path,
     dev: String(output.parent.dev),
     ino: String(output.parent.ino),
+    size: document.length,
   });
-  // Cancel and window changes cannot interleave with the final file commit.
-  const child = spawnSync(
-    runtime.executable,
-    ["-I", "-B", "-c", CODEC_BOOTSTRAP, "publish"],
-    {
-      cwd: runtime.cwd,
-      input: Buffer.concat([Buffer.from(`${metadata}\n`), document]),
-      maxBuffer: 4096,
-      timeout: 10_000,
-      windowsHide: true,
-      stdio: ["pipe", "pipe", "ignore"],
-    },
-  );
-  if (child.status !== 0) throw new Error("LOCAL_DOCX_SAVE_FAILED");
-  const result = JSON.parse(child.stdout.toString("utf8")) as {
-    dev?: string;
-    ino?: string;
-    error?: string;
-  };
-  if (result.error) throw new Error(result.error);
-  return { dev: BigInt(result.dev!), ino: BigInt(result.ino!) };
+  signal.throwIfAborted();
+  return new Promise((resolve, reject) => {
+    const child = spawn(
+      runtime.executable,
+      ["-I", "-B", runtime.runner, "publish"],
+      {
+        cwd: runtime.cwd,
+        windowsHide: true,
+        stdio: ["pipe", "pipe", "ignore"],
+      },
+    );
+    const cancel = () => {
+      if (!child.stdin.writableEnded) child.stdin.end();
+    };
+    signal.addEventListener("abort", cancel, { once: true });
+    const timer = setTimeout(() => child.kill(), 10_000);
+    let response = "";
+    let ready = false;
+    let failed = false;
+    let authorizationFailure: unknown;
+    child.on("error", () => {
+      failed = true;
+    });
+    child.stdin.on("error", () => {
+      failed = true;
+    });
+    child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+      if (failed) return;
+      response += chunk;
+      if (response.length > 4096) {
+        failed = true;
+        cancel();
+        return;
+      }
+      if (!ready && response.startsWith("ready\n")) {
+        ready = true;
+        response = response.slice("ready\n".length);
+        clearTimeout(timer);
+        if (!signal.aborted) {
+          void authorize(() => child.stdin.end("1")).catch((error: unknown) => {
+            authorizationFailure = error;
+            cancel();
+          });
+        }
+      }
+    });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", cancel);
+      if (authorizationFailure) {
+        reject(authorizationFailure);
+        return;
+      }
+      if (failed || code !== 0) {
+        reject(new Error("LOCAL_DOCX_SAVE_FAILED"));
+        return;
+      }
+      try {
+        const result = JSON.parse(response) as {
+          dev?: string;
+          ino?: string;
+          cancelled?: true;
+          error?: string;
+        };
+        if (result.error) reject(new Error(result.error));
+        else if (result.cancelled) resolve(null);
+        else resolve({ dev: BigInt(result.dev!), ino: BigInt(result.ino!) });
+      } catch {
+        reject(new Error("LOCAL_DOCX_SAVE_FAILED"));
+      }
+    });
+    child.stdin.write(Buffer.concat([Buffer.from(`${metadata}\n`), document]));
+  });
 }
 
 export async function requestDocxText(

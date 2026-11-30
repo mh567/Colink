@@ -22,13 +22,14 @@ export default function ChatLocalFiles({
   onRemove: (id: string) => void;
   onCancel: () => void;
   onCreateDocx?: () => void;
-  onOpenDocx: () => void;
+  onOpenDocx: (id: string) => void;
   docxDisabled: boolean;
-  docx: LocalDocxArtifact | null;
-  docxStatus: "working" | "cancelled" | null;
+  docx: LocalDocxArtifact[];
+  docxStatus: "working" | "cancelling" | "cancelled" | "saved" | null;
 }) {
   const { t } = useTranslation();
-  if (!scopes.length && !busy && !error && !docx && !docxStatus) return null;
+  if (!scopes.length && !busy && !error && !docx.length && !docxStatus)
+    return null;
   return (
     <section
       className={styles.localFiles}
@@ -84,17 +85,27 @@ export default function ChatLocalFiles({
         <p role="status">{t(`localFiles.docxStatus.${docxStatus}`)}</p>
       )}
       {busy && (
-        <button type="button" onClick={onCancel}>
-          {docxStatus === "working"
+        <button
+          type="button"
+          onClick={onCancel}
+          disabled={docxStatus === "cancelling"}
+        >
+          {docxStatus === "working" || docxStatus === "cancelling"
             ? t("localFiles.cancelDocx")
-            : t("localFiles.cancel", "Cancel local reading")}
+            : t("localFiles.cancel")}
         </button>
       )}
-      {docx && (
-        <Button size="small" icon={<FileText size={14} />} onClick={onOpenDocx}>
-          {t("localFiles.openDocx", { name: docx.name })}
+      {docx.map((file) => (
+        <Button
+          key={file.id}
+          size="small"
+          icon={<FileText size={14} />}
+          onClick={() => onOpenDocx(file.id)}
+          disabled={busy}
+        >
+          {t("localFiles.openDocx", { name: file.name })}
         </Button>
-      )}
+      ))}
       {error && <p role="alert">{error}</p>}
     </section>
   );

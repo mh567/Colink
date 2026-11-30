@@ -13,12 +13,14 @@ contextBridge.exposeInMainWorld("colinkDesktop", {
       ipcRenderer.invoke("colink:local-select", request),
     consume: (request: ScopeConsumption) =>
       ipcRenderer.invoke("colink:local-consume", request),
+    materialEndpoint: (agentId: string) =>
+      ipcRenderer.invoke("colink:local-material-endpoint", agentId),
     createDocx: (request: DocxCreation) =>
       ipcRenderer.invoke("colink:local-create-docx", request),
     openDocx: (request: ScopeSession & { id: string }) =>
       ipcRenderer.invoke("colink:local-open-docx", request),
     remove: (id: string) => ipcRenderer.invoke("colink:local-remove", id),
-    clear: () => ipcRenderer.invoke("colink:local-clear"),
+    clear: (mode?: "scopes") => ipcRenderer.invoke("colink:local-clear", mode),
   },
 });
 

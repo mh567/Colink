@@ -311,6 +311,22 @@ function registerIPC(): void {
     sender(event);
     return local.consume(request);
   });
+  ipcMain.handle(CHANNELS.materialEndpoint, (event, agentId: string) => {
+    sender(event);
+    if (connecting || quitting) throw new Error("LOCAL_SCOPE_REVOKED");
+    if (
+      typeof agentId !== "string" ||
+      !agentId ||
+      agentId === "." ||
+      agentId === ".." ||
+      agentId.length > 8192
+    )
+      throw new Error("LOCAL_SCOPE_INVALID");
+    return new URL(
+      `api/agents/${encodeURIComponent(agentId)}/chat/local-material`,
+      server!,
+    ).href;
+  });
   ipcMain.handle(CHANNELS.createDocx, (event, request: DocxCreation) => {
     sender(event);
     const target = server!;
@@ -340,7 +356,7 @@ function registerIPC(): void {
         );
         return docxCodec(launch, "write", Buffer.from(text, "utf8"), signal);
       },
-      (output, document) => publishDocx(runtime!, output, document),
+      (...args) => publishDocx(runtime!, ...args),
       async (bytes, signal) =>
         (await docxCodec(await getRuntime(), "read", bytes, signal)).toString(
           "utf8",
@@ -358,9 +374,10 @@ function registerIPC(): void {
     sender(event);
     local.remove(id);
   });
-  ipcMain.handle(CHANNELS.clear, (event) => {
+  ipcMain.handle(CHANNELS.clear, (event, mode?: "scopes") => {
     sender(event);
-    local.clear();
+    if (mode === "scopes") local.clearScopes();
+    else local.clear();
   });
 }
 
@@ -406,7 +423,9 @@ function createWindow(): void {
     if (!event.isMainFrame || !allowed(event.url)) event.preventDefault();
   });
   contents.on("did-start-navigation", (event) => {
-    if (event.isMainFrame) local.clear();
+    if (!event.isMainFrame) return;
+    if (event.isSameDocument) local.clearScopes();
+    else local.clear();
   });
   contents.on("render-process-gone", () => local.clear());
   contents.session.setPermissionRequestHandler(

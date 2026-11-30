@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
-from typing import cast
+from typing import Any, cast
 
 import httpx
 from octop_harness.config import HarnessAgentConfig, ProviderConfig
@@ -95,7 +95,7 @@ class HostModelFactory:
     async def ainvoke_intranet_text(
         self,
         spec: str,
-        prompt: str,
+        prompt: str | list[dict[str, Any]],
         *,
         system: str,
         base_url: str,
@@ -115,7 +115,16 @@ class HostModelFactory:
             not isinstance(model, ChatOpenAI)
             or getattr(model, "_harness_api_fallback_model", None) is not None
         ):
-            raise ValueError("local DOCX requires OpenAI-compatible protocol without API fallback")
+            raise ValueError(
+                "intranet text requires OpenAI-compatible protocol without API fallback"
+            )
+        # Harness normally drops image blocks for a text-only model.
+        if (
+            isinstance(prompt, list)
+            and any(block.get("type") == "image_url" for block in prompt)
+            and "image" not in getattr(model, "_harness_supported_input", ())
+        ):
+            raise ValueError("intranet model does not accept images")
         expected = httpx.URL(base_url)
         sdk = model.root_async_client
         if sdk is None or str(sdk.base_url).rstrip("/") != str(expected).rstrip("/"):
@@ -149,7 +158,10 @@ class HostModelFactory:
             with tracing_context(enabled=False, parent=False):
                 return await ainvoke_text(
                     scoped_model,
-                    [SystemMessage(content=system), HumanMessage(content=prompt)],
+                    [
+                        SystemMessage(content=system),
+                        HumanMessage(content=prompt if isinstance(prompt, str) else [*prompt]),
+                    ],
                     timeout=120,
                 )
 

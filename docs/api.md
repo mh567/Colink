@@ -329,20 +329,23 @@ not become long-term memory.
 
 Electron 沿用上述登录、会话和聊天接口，一个输入框可同时提交问题、已确认上传的附件和本次本机材料。普通附件发送前确认原件将进入企业服务器；上传、下载、媒体预览和发送已有附件路径均要求该专家所有者的登录身份，管理员身份不代替所有者权限。共享专家的其他使用者仍可纯文本聊天。普通附件保存在专家工作区 `inbound/`，不会自动导入知识库；上传和聊天均不启用默认关闭的记忆采集。
 
-“在本机使用”通过隔离的原生桥 `window.colinkDesktop.localFiles` 读取用户刚选定的 UTF-8 TXT、MD、CSV。原件留在本机，提取的文字作为本条消息内容经服务端发送到模型，留在会话中；不会调用附件上传或知识库导入接口。普通附件和本机材料不会自动启用长期记忆。
+“在本机使用”通过隔离的原生桥 `window.colinkDesktop.localFiles` 读取用户刚选定的 UTF-8 TXT、MD、CSV。原件留在本机。提问时使用当前配置的企业内网模型，通过下述本机资料接口处理，可与已确认上传的附件一同使用。只在当前对话界面显示答复，不写入聊天历史或长期记忆。
 
 | 方法 | 参数与结果 |
 |------|------------|
 | `select` | `{kind: "files" \| "directory", accessToken, agentId, conversationId, locale?}` → `[{id,name,path,kind}]`，由原生文件选择器确定范围 |
 | `consume` | `{ids,accessToken,agentId,conversationId,locale?}` → `{text,sources:[{name,path}]}`，核对当前登录身份、专家和会话后单次读取 |
 | `remove` | `id` → 移除尚未使用的范围 |
-| `clear` | 无参数 → 撤销当前窗口的全部范围 |
+| `clear` | `"scopes"` → 撤销本机资料范围和未提交的保存。无参数时同时撤销已保存成果的打开授权 |
+| `materialEndpoint` | `agentId` → 返回桌面当前连接的服务器上对应的本机资料提问地址 |
 | `createDocx` | `{ids,instruction,accessToken,agentId,conversationId,locale?}` → `{id,name}` 或取消时返回 `null`。由原生保存对话框指定新建位置 |
 | `openDocx` | `{id,accessToken,agentId,conversationId,locale?}` → 从本机用默认文档编辑器打开本次生成的文件 |
 
 已有会话使用实际 `thread_id`，未发送的草稿使用 `draft:<UUID>`。范围仅保存在原生进程内存，绑定用户、专家和当前会话。发送、移除、换会话、退出账号或窗口离开页面后失效。移除范围只停止之后的读取。符号链接、超限材料和不支持的格式明确报错。此桥仅在桌面客户端提供。
 
 `POST /agents/{id}/chat/local-docx` 接收 `{instruction,text,thread_id?}`，返回 `{text}`。任务要求最多 8,000 字符，提取正文及生成结果各最多 60,000 字符。接口校验登录账号、专家和已有会话，沿用本机 DOCX 的内网模型地址校验与无工具调用。转换和保存由客户端执行，不上传原件、路径或 DOCX 成品。任务结果不进聊天历史、知识库或长期记忆。
+
+`POST /agents/{id}/chat/local-material` 接收 `{instruction?,text,thread_id?,attachments?}`，返回 `{text}`。`attachments` 填当前专家下已确认上传的 `inbound/` 文件路径，仅附件所属专家的所有者可用。资料内容通过已校验的企业内网模型处理，公网地址、不可用模型以及当前无法处理的附件（如音视频）会明确拒绝。接口不沿用普通聊天的模型选择、工具、回退或历史上下文。
 
 ### Legacy SSE
 

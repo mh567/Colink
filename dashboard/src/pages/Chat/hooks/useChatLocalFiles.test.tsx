@@ -1,14 +1,26 @@
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { askLocalMaterial } from "../../../api/desktop";
 import { setAuthToken, UNAUTHORIZED_EVENT } from "../../../api/request";
 import { useChatLocalFiles } from "./useChatLocalFiles";
 
+vi.mock("../../../api/desktop", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../api/desktop")>()),
+  askLocalMaterial: vi.fn(),
+}));
+
 describe("local material in a conversation", () => {
+  const ask = vi.mocked(askLocalMaterial);
+  const endpoint =
+    "https://colink.example.test/office/api/agents/agent-1/chat/local-material";
   const native = {
+    materialEndpoint: vi.fn(async () => endpoint),
     select: vi.fn(),
     remove: vi.fn(async () => undefined),
     clear: vi.fn(async () => undefined),
     consume: vi.fn(),
+    createDocx: vi.fn(),
+    openDocx: vi.fn(),
   };
   const scope = {
     id: "scope-1",
@@ -22,10 +34,88 @@ describe("local material in a conversation", () => {
     setAuthToken("session-token");
     window.colinkDesktop = { localFiles: native };
     native.select.mockResolvedValue([scope]);
+    ask.mockResolvedValue({ text: "下周一交付。" });
     native.consume.mockResolvedValue({
       text: "会议决定下周一交付。",
       sources: [{ name: scope.name, path: scope.path }],
     });
+  });
+
+  it("waits for the native outcome when cancel overlaps a save", async () => {
+    const saved = { id: "saved", name: "汇总.docx" };
+    let finish!: (outcome: typeof saved) => void;
+    native.createDocx.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const { result } = renderHook(() =>
+      useChatLocalFiles("agent-1", "thread-1"),
+    );
+    await act(async () => {
+      await result.current.select("files");
+    });
+    let creation!: Promise<void>;
+    act(() => {
+      creation = result.current.createDocx("整理资料");
+    });
+
+    act(() => {
+      result.current.cancel();
+    });
+
+    expect(result.current.busy).toBe(true);
+    expect(result.current.docxStatus).toBe("cancelling");
+    await act(async () => {
+      finish(saved);
+      await creation;
+    });
+    expect(result.current.docx).toEqual([saved]);
+    expect(result.current.docxStatus).toBe("saved");
+  });
+
+  it("keeps previous completed DOCX files after a later attempt is cancelled", async () => {
+    const first = { id: "first", name: "一.docx" };
+    const second = { id: "second", name: "二.docx" };
+    native.createDocx
+      .mockResolvedValueOnce(first)
+      .mockResolvedValueOnce(second)
+      .mockResolvedValueOnce(null);
+    const { result } = renderHook(() =>
+      useChatLocalFiles("agent-1", "thread-1"),
+    );
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      await act(async () => {
+        await result.current.select("files");
+      });
+      await act(async () => {
+        await result.current.createDocx("整理资料");
+      });
+    }
+    expect(result.current.docx).toEqual([first, second]);
+    expect(result.current.docxStatus).toBe("cancelled");
+  });
+
+  it("drops saved DOCX access when a new blank conversation starts", async () => {
+    native.createDocx.mockResolvedValueOnce({
+      id: "old-draft",
+      name: "一.docx",
+    });
+    const { result } = renderHook(() => useChatLocalFiles("agent-1", null));
+    await act(async () => {
+      await result.current.select("files");
+    });
+    await act(async () => {
+      await result.current.createDocx("整理资料");
+    });
+    expect(result.current.docx).toHaveLength(1);
+
+    act(() => {
+      result.current.newConversation();
+    });
+
+    expect(result.current.docx).toEqual([]);
   });
 
   afterEach(() => {
@@ -49,7 +139,7 @@ describe("local material in a conversation", () => {
     );
   });
 
-  it("uses native selection once and returns quoted context without an attachment", async () => {
+  it("uses a native selection once and sends only extracted text to the private request", async () => {
     const { result } = renderHook(() =>
       useChatLocalFiles("agent-1", "thread-1"),
     );
@@ -57,21 +147,32 @@ describe("local material in a conversation", () => {
       await result.current.select("files");
     });
     expect(result.current.scopes).toEqual([scope]);
-    let content: string | null = null;
+    const answered = vi.fn();
     await act(async () => {
-      content = await result.current.consume("总结纪要");
+      await result.current.ask("总结纪要", [], answered);
     });
-    expect(content).toContain("总结纪要");
-    expect(content).toContain("会议决定下周一交付。");
-    expect(content).toContain("纪要.txt");
+    expect(ask).toHaveBeenCalledWith(
+      endpoint,
+      "session-token",
+      {
+        instruction: "总结纪要",
+        text: "会议决定下周一交付。",
+        thread_id: "thread-1",
+        attachments: [],
+      },
+      expect.any(AbortSignal),
+      "zh",
+    );
+    expect(result.current.localAnswer).toBe("下周一交付。");
     expect(result.current.scopes).toEqual([]);
     await act(async () => {
-      expect(await result.current.consume("继续聊天")).toBe("继续聊天");
+      await result.current.ask("继续聊天", [], answered);
     });
     expect(native.consume).toHaveBeenCalledTimes(1);
+    expect(ask).toHaveBeenCalledTimes(1);
   });
 
-  it("removes a selected file before sending and never reads it", async () => {
+  it("removes a selected file without reading it", async () => {
     const { result } = renderHook(() =>
       useChatLocalFiles("agent-1", "thread-1"),
     );
@@ -83,9 +184,10 @@ describe("local material in a conversation", () => {
     });
     expect(result.current.scopes).toEqual([]);
     await act(async () => {
-      expect(await result.current.consume("普通聊天")).toBe("普通聊天");
+      await result.current.ask("普通聊天", [], vi.fn());
     });
     expect(native.consume).not.toHaveBeenCalled();
+    expect(ask).not.toHaveBeenCalled();
   });
 
   it("drops a native file result when the user moves to another conversation", async () => {
@@ -163,9 +265,9 @@ describe("local material in a conversation", () => {
       await act(async () => {
         await result.current.select("files");
       });
-      let pending!: Promise<string | null>;
+      let pending!: Promise<void>;
       act(() => {
-        pending = result.current.consume("总结");
+        pending = result.current.ask("总结", [], vi.fn());
       });
       act(() => {
         if (reason === "cancel") result.current.clear();
@@ -178,8 +280,10 @@ describe("local material in a conversation", () => {
       });
       await act(async () => {
         read({ text: "private", sources: [scope] });
-        expect(await pending).toBeNull();
+        await pending;
       });
+      expect(ask).not.toHaveBeenCalled();
+      expect(result.current.localAnswer).toBeNull();
       expect(result.current.scopes).toEqual([]);
     },
   );
@@ -193,8 +297,9 @@ describe("local material in a conversation", () => {
       await result.current.select("files");
     });
     await act(async () => {
-      expect(await result.current.consume("总结")).toBeNull();
+      await result.current.ask("总结", [], vi.fn());
     });
+    expect(ask).not.toHaveBeenCalled();
     expect(result.current.error).toBe(
       "localFiles.errors.LOCAL_SCOPE_UNSAFE_PATH",
     );

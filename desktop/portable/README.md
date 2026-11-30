@@ -31,6 +31,7 @@ Octop-<plat>/
   runtime/       # python-build-standalone
   packages/      # Octop + 依赖（site-packages，可搬迁）
   bin/           # octop / octop.cmd 命令行入口
+  docx/runner.py # 本机 DOCX 读取、生成与保存入口
   launch.py      # 启动引导（site.addsitedir / Windows pywin32）
   start.sh       # macOS / Linux
   start.bat      # Windows
@@ -106,7 +107,7 @@ OCTOP_GREEN_OFFLINE=1 bash desktop/portable/package.sh
 
 ## 本机验证
 
-在目标开发电脑上运行 `desktop/package-release.sh`，用包内 Python 验证关键依赖的版本和导入。只构建便携包时，可按 [verify_imports.py 的用法](verify_imports.py)单独检查；使用包内解释器，并在平台覆盖文件存在时传入 `--overrides`。
+在目标开发电脑上运行 `desktop/package-release.sh`，用包内 Python 验证关键依赖的版本和导入，并用与桌面相同的运行方式生成、读取和保存中文 DOCX 样本。只构建便携包时，可按 [verify_imports.py 的用法](verify_imports.py)单独检查；使用包内解释器，并在平台覆盖文件存在时传入 `--overrides`。
 
 含 OCR 的便携包构建完成后，运行以下命令验证离线识别样本。示例为 macOS ARM64，请将目录改为目标平台的产物目录。Windows 使用 `$staging/runtime/python.exe`。
 

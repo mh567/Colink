@@ -229,7 +229,7 @@ class BrowserFormSuggestResult(BaseModel):
 
 
 class _BrowserFormSuggestRoute(PrivateBodyRoute):
-    validation_message = "Invalid form suggestion request"
+    validation_message_key = "private_requests.invalid_form_suggestion"
 
 
 class PdfAuthorizeBody(BaseModel):

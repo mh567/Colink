@@ -39,6 +39,7 @@ export const CHANNELS = {
   remove: "colink:local-remove",
   clear: "colink:local-clear",
   consume: "colink:local-consume",
+  materialEndpoint: "colink:local-material-endpoint",
   createDocx: "colink:local-create-docx",
   openDocx: "colink:local-open-docx",
   connect: "colink:connect",

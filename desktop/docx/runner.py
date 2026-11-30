@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import json
 import os
+import site
 import sys
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
 from io import BytesIO
 from pathlib import Path
 from stat import FILE_ATTRIBUTE_REPARSE_POINT
+from typing import BinaryIO
 from uuid import uuid4
 from zipfile import ZipFile
 
@@ -18,6 +20,9 @@ _MAX_TEXT = 60000
 
 
 def _convert(mode: str, data: bytes) -> bytes:
+    packages = str(Path(__file__).resolve().parents[1] / "packages")
+    site.addsitedir(packages)
+    sys.path.insert(0, packages)
     from octop.infra.utils.doc_edit import DocxDocConverter
 
     if mode == "write":
@@ -126,11 +131,17 @@ def _staging_directory(directory: Path, parent_fd: int | None) -> Iterator[tuple
             sys.stderr.write("DOCX staging directory cleanup failed\n")
 
 
-def _publish(data: bytes) -> bytes:
-    metadata, delimiter, document = data.partition(b"\n")
-    if not delimiter or not document:
-        raise ValueError("invalid document")
+def _publish(source: BinaryIO, status: BinaryIO) -> bytes:
+    metadata = source.readline(_MAX_INPUT + 1)
+    if not metadata.endswith(b"\n"):
+        raise ValueError("invalid output grant")
     grant = json.loads(metadata)
+    size = grant["size"]
+    if type(size) is not int or not 0 < size <= _MAX_INPUT:
+        raise ValueError("invalid document size")
+    document = source.read(size)
+    if len(document) != size:
+        raise ValueError("invalid document")
     output = Path(grant["path"])
     directory = output.parent
     if not output.is_absolute() or output.suffix.lower() != ".docx" or ":" in output.name:
@@ -155,8 +166,15 @@ def _publish(data: bytes) -> bytes:
                     stream.flush()
                     os.fsync(stream.fileno())
                     stat = os.fstat(stream.fileno())
+                status.write(b"ready\n")
+                status.flush()
+                if source.read(1) != b"1":
+                    return b'{"cancelled":true}'
                 current = directory.lstat()
-                if _file_identity(current) != identity:
+                if (
+                    _file_identity(current) != identity
+                    or directory.resolve(strict=True) != directory
+                ):
                     return b'{"error":"LOCAL_SCOPE_UNSAFE_PATH"}'
                 staged_stat = os.stat(staged, dir_fd=staging_fd, follow_symlinks=False)
                 if _file_identity(staged_stat) != _file_identity(stat):
@@ -183,10 +201,13 @@ def _publish(data: bytes) -> bytes:
 def main() -> int:
     mode = sys.argv[1] if len(sys.argv) == 2 else ""
     try:
-        data = sys.stdin.buffer.read(_MAX_INPUT + 1)
-        if not data or len(data) > _MAX_INPUT or not mode:
-            return 2
-        result = _publish(data) if mode == "publish" else _convert(mode, data)
+        if mode == "publish":
+            result = _publish(sys.stdin.buffer, sys.stdout.buffer)
+        else:
+            data = sys.stdin.buffer.read(_MAX_INPUT + 1)
+            if not data or len(data) > _MAX_INPUT or not mode:
+                return 2
+            result = _convert(mode, data)
         if not result or len(result) > _MAX_INPUT:
             return 2
     except FileExistsError:

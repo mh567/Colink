@@ -57,13 +57,6 @@ async def test_local_docx_uses_only_the_active_intranet_model(env, monkeypatch, 
         assert "会议讨论下周计划。" in model.call_args.args[1]
         assert model.call_args.kwargs["pin_ip"] == "10.20.30.40"
         assert "tools" not in model.call_args.kwargs
-        invalid = await client.post(
-            f"/api/agents/{agent_id}/chat/local-docx",
-            headers=employee,
-            json={"instruction": "整理会议记录", "text": "内部示例材料" * 10001},
-        )
-        assert invalid.status_code == 422
-        assert "内部示例材料" not in str(invalid.json())
         specification = await client.get("/api/openapi.json")
         route = specification.json()["paths"]["/api/agents/{agent_id}/chat/local-docx"]["post"]
         assert route["requestBody"]["required"]
@@ -74,6 +67,32 @@ async def test_local_docx_uses_only_the_active_intranet_model(env, monkeypatch, 
         assert "整理后的中文正文" not in response.text
         assert "会议讨论下周计划。" not in response.text
         assert model.await_count == (1 if outcome == "disabled" else 0)
+
+
+@pytest.mark.parametrize(
+    ("locale", "accept_language", "message"),
+    [
+        ("zh", "en", "请求内容无效"),
+        ("en", "zh", "Invalid request body"),
+    ],
+)
+async def test_invalid_docx_request_uses_account_locale_without_echoing_text(
+    env, locale, accept_language, message
+):
+    client, _server, admin = env
+    employee = await create_user(client, admin, username="alice")
+    agent_id = await create_agent(client, employee)
+    updated = await client.patch("/api/auth/me", headers=employee, json={"locale": locale})
+    updated.raise_for_status()
+
+    response = await client.post(
+        f"/api/agents/{agent_id}/chat/local-docx",
+        headers={**employee, "Accept-Language": accept_language},
+        json={"instruction": "整理会议记录", "text": "内部示例材料" * 10001},
+    )
+
+    assert response.status_code == 422
+    assert response.json() == {"detail": [{"type": "value_error", "loc": ["body"], "msg": message}]}
 
 
 async def test_disconnecting_docx_request_stops_waiting_for_the_model(env, monkeypatch):
@@ -121,4 +140,5 @@ async def test_disconnecting_docx_request_stops_waiting_for_the_model(env, monke
             5,
         )
     assert response.status_code == 499
+    assert response.json() == {"detail": "客户端已断开连接"}
     assert stopped.is_set()
