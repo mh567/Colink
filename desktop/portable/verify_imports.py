@@ -23,6 +23,7 @@ import site
 import stat
 import subprocess
 import sys
+import tempfile
 import zipfile
 from pathlib import Path
 
@@ -31,6 +32,7 @@ _REQ_RE = re.compile(r"^(?P<name>[A-Za-z0-9][A-Za-z0-9._-]*)(?:\s*==\s*(?P<ver>[
 # Import names that have historically drifted across lock/install environments.
 _SMOKE_IMPORTS = (
     "octop",
+    "docx",
     "fastapi",
     "cryptography.fernet",
     "langchain_core",
@@ -118,6 +120,7 @@ def _has_current_resources(archive_path: Path, root_name: str, packages: Path) -
         **{name: templates / name for name in launchers},
         "pptx/runner.py": desktop / "pptx/runner.py",
         "browser/runner.py": desktop / "browser/runner.py",
+        "docx/runner.py": desktop / "docx/runner.py",
         "pdf/runner.py": desktop / "pdf/runner.py",
         "pdf/NotoSansSC-Regular.ttf": desktop / "pdf/NotoSansSC-Regular.ttf",
         "pdf/OFL.txt": desktop / "pdf/OFL.txt",
@@ -151,6 +154,7 @@ def _has_current_resources(archive_path: Path, root_name: str, packages: Path) -
             *launchers,
             "pptx/runner.py",
             "browser/runner.py",
+            "docx/runner.py",
             "PORTABLE-REVISION.txt",
         )
         for name in standalone_files:
@@ -336,6 +340,51 @@ def _verify_pdf_worker(python: Path, root: Path) -> bool:
         return False
 
 
+def _verify_docx_worker(python: Path, root: Path) -> bool:
+    worker = root / "docx/runner.py"
+
+    def run(mode: str, data: bytes) -> bytes:
+        return subprocess.run(
+            [str(python), "-I", "-B", str(worker), mode],
+            cwd=root,
+            input=data,
+            capture_output=True,
+            timeout=30,
+            check=True,
+        ).stdout
+
+    try:
+        sample = "便携 DOCX 中文测试".encode()
+        document = run("write", b"# " + sample)
+        if not document.startswith(b"PK\x03\x04") or sample not in run("read", document):
+            return False
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp).resolve()
+            output = directory / "中文示例.docx"
+            stat = directory.stat()
+            dev, ino = stat.st_dev, stat.st_ino
+            if os.name == "nt":
+                dev, ino = dev & 0xFFFFFFFF, ino & 0xFFFFFFFFFFFFFFFF
+            metadata = json.dumps(
+                {"path": str(output), "dev": str(dev), "ino": str(ino), "size": len(document)}
+            ).encode()
+            handshake, _, result = run("publish", metadata + b"\n" + document + b"1").partition(
+                b"\n"
+            )
+            if handshake != b"ready":
+                return False
+            published = output.stat()
+            dev, ino = published.st_dev, published.st_ino
+            if os.name == "nt":
+                dev, ino = dev & 0xFFFFFFFF, ino & 0xFFFFFFFFFFFFFFFF
+            return (
+                json.loads(result) == {"dev": str(dev), "ino": str(ino)}
+                and output.read_bytes() == document
+            )
+    except (OSError, ValueError, TypeError, subprocess.SubprocessError):
+        return False
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--packages", required=True, type=Path)
@@ -366,6 +415,7 @@ def main() -> int:
         "langchain-openai",
         "cryptography",
         "python-pptx",
+        "python-docx",
         "octop-browser",
         "pypdf",
         "reportlab",
@@ -374,7 +424,7 @@ def main() -> int:
     ):
         expected = pins.get(dist)
         if expected is None:
-            if dist in ("pypdf", "reportlab", "pillow", "charset-normalizer"):
+            if dist in ("python-docx", "pypdf", "reportlab", "pillow", "charset-normalizer"):
                 errors.append(f"{dist}: missing frozen requirement")
             continue
         got = _dist_version(dist)
@@ -387,6 +437,7 @@ def main() -> int:
         try:
             imported = importlib.import_module(mod)
             if mod.split(".")[0] in (
+                "docx",
                 "pypdf",
                 "reportlab",
                 "PIL",
@@ -395,6 +446,9 @@ def main() -> int:
                 errors.append(f"import {mod}: outside packages/")
         except Exception as exc:
             errors.append(f"import {mod}: {type(exc).__name__}: {exc}")
+
+    if not _verify_docx_worker(Path(sys.executable), packages.parent):
+        errors.append("DOCX worker roundtrip or publication failed")
 
     if not _verify_pdf_worker(Path(sys.executable), packages.parent):
         errors.append("PDF worker roundtrip failed")

@@ -1,18 +1,35 @@
 import { randomUUID } from "node:crypto";
-import { constants, type Stats } from "node:fs";
+import { constants, lstatSync, realpathSync, type Stats } from "node:fs";
 import { lstat, open, readdir, realpath } from "node:fs/promises";
-import { basename, extname, isAbsolute, join, relative, sep } from "node:path";
+import {
+  basename,
+  dirname,
+  extname,
+  isAbsolute,
+  join,
+  relative,
+  sep,
+} from "node:path";
 import type {
+  DocxCreation,
   LocalContext,
+  LocalDocx,
   LocalScope,
   ScopeConsumption,
   ScopeSelection,
   ScopeSession,
 } from "../shared/bridge.js";
-import { desktopLocale } from "../shared/locales.js";
 
 type Scope = LocalScope & { device: number; inode: number };
 type File = { path: string; scope: Scope; stat: Stats };
+type FileIdentity = { dev: bigint; ino: bigint };
+export type DocxOutput = { path: string; parent: FileIdentity };
+export type DocxPublisher = (
+  output: DocxOutput,
+  document: Buffer,
+  signal: AbortSignal,
+  authorize: (commit: () => void) => Promise<void>,
+) => Promise<FileIdentity | null>;
 const MAX_FILES = 20;
 const MAX_BYTES = 1024 * 1024;
 const MAX_CHARACTERS = 60_000;
@@ -53,8 +70,36 @@ function sameFile(
   return a.dev === b.dev && a.ino === b.ino;
 }
 
+function outputSelection(path: string): DocxOutput {
+  const name = basename(path);
+  if (
+    !isAbsolute(path) ||
+    extname(name).toLowerCase() !== ".docx" ||
+    /[:\\]/.test(name)
+  )
+    fail("LOCAL_SCOPE_UNSAFE_PATH");
+  const directory = realpathSync(dirname(path));
+  const parent = lstatSync(directory, { bigint: true });
+  if (!parent.isDirectory()) fail("LOCAL_SCOPE_UNSAFE_PATH");
+  const target = join(directory, name);
+  try {
+    lstatSync(target);
+    fail("LOCAL_DOCX_EXISTS");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  return { path: target, parent: { dev: parent.dev, ino: parent.ino } };
+}
+
 export class LocalFiles {
   private scopes = new Map<string, Scope>();
+  private artifacts = new Map<
+    string,
+    { path: string; stat: FileIdentity; binding: string }
+  >();
+  private artifactGeneration = 0;
+  private userId: number | undefined;
+  private docx?: AbortController;
   private generation = 0;
   private binding: string | undefined;
 
@@ -63,8 +108,16 @@ export class LocalFiles {
   ) {}
 
   clear(): void {
+    this.clearScopes();
+    this.artifactGeneration++;
+    this.artifacts.clear();
+    this.userId = undefined;
+  }
+
+  clearScopes(): void {
     this.generation++;
     this.scopes.clear();
+    this.docx?.abort();
     this.binding = undefined;
   }
 
@@ -72,6 +125,7 @@ export class LocalFiles {
     if (typeof id !== "string") fail("LOCAL_SCOPE_INVALID");
     this.generation++;
     this.scopes.delete(id);
+    this.docx?.abort();
   }
 
   private active(generation: number): void {
@@ -90,7 +144,7 @@ export class LocalFiles {
         throw new Error("invalid-user");
     } catch {
       this.active(generation);
-      this.clear();
+      this.clearScopes();
       fail("LOCAL_SCOPE_AUTH_FAILED");
     }
     this.active(generation);
@@ -99,12 +153,17 @@ export class LocalFiles {
       session.agentId,
       session.conversationId,
     ]);
-    if (this.binding !== undefined && this.binding !== binding) {
+    if (this.userId !== undefined && this.userId !== userId) {
       this.clear();
+      fail("LOCAL_SCOPE_IDENTITY_CHANGED");
+    }
+    if (this.binding !== undefined && this.binding !== binding) {
+      this.clearScopes();
       fail("LOCAL_SCOPE_IDENTITY_CHANGED");
     }
     // Bind before yielding to a picker so concurrent sessions cannot mix grants.
     this.binding = binding;
+    this.userId = userId;
     return binding;
   }
 
@@ -175,6 +234,7 @@ export class LocalFiles {
     path: string,
     files: File[],
     generation: number,
+    docx: boolean,
   ): Promise<void> {
     this.active(generation);
     await this.checkScope(scope);
@@ -187,9 +247,13 @@ export class LocalFiles {
       fail("LOCAL_SCOPE_UNSAFE_PATH");
     if (stat.isDirectory()) {
       for (const name of (await readdir(path)).sort())
-        await this.collect(scope, join(path, name), files, generation);
+        await this.collect(scope, join(path, name), files, generation, docx);
     } else if (stat.isFile()) {
-      if (![".txt", ".md", ".csv"].includes(extname(path).toLowerCase()))
+      if (
+        !(
+          docx ? [".txt", ".md", ".csv", ".docx"] : [".txt", ".md", ".csv"]
+        ).includes(extname(path).toLowerCase())
+      )
         fail("LOCAL_SCOPE_UNSUPPORTED_FILE");
       if (stat.size > MAX_BYTES || files.length >= MAX_FILES)
         fail("LOCAL_SCOPE_LIMIT");
@@ -198,12 +262,136 @@ export class LocalFiles {
   }
 
   private readError(error: unknown): never {
-    if (error instanceof Error && /^LOCAL_SCOPE_[A-Z_]+$/.test(error.message))
+    if (
+      error instanceof Error &&
+      /^LOCAL_(SCOPE|DOCX)_[A-Z_]+$/.test(error.message)
+    )
       throw error;
     fail("LOCAL_SCOPE_READ_FAILED");
   }
 
-  async consume(request: ScopeConsumption): Promise<LocalContext> {
+  async createDocx(
+    request: DocxCreation,
+    pick: () => Promise<string | undefined>,
+    generate: (text: string, signal: AbortSignal) => Promise<Buffer>,
+    publish: DocxPublisher,
+    decode?: (document: Buffer, signal: AbortSignal) => Promise<string>,
+  ): Promise<LocalDocx | null> {
+    if (
+      !request ||
+      typeof request.instruction !== "string" ||
+      !request.instruction.trim() ||
+      request.instruction.length > 8000 ||
+      this.docx
+    )
+      fail("LOCAL_SCOPE_INVALID");
+    const generation = this.generation;
+    const artifactGeneration = this.artifactGeneration;
+    const controller = new AbortController();
+    let authorizedBinding: string | undefined;
+    this.docx = controller;
+    try {
+      const scopes = await this.takeScopes(request, generation);
+      const path = await pick();
+      this.active(generation);
+      if (!path) return null;
+      const output = outputSelection(path);
+      const context = await this.readScopes(
+        request,
+        scopes,
+        generation,
+        decode && ((bytes) => decode(bytes, controller.signal)),
+      );
+      const text = context.text.trim();
+      if (text.length > MAX_CHARACTERS) fail("LOCAL_SCOPE_LIMIT");
+      if (!text) fail("LOCAL_SCOPE_EMPTY");
+      this.active(generation);
+      const document = await generate(text, controller.signal);
+      this.active(generation);
+      const stat = await publish(
+        output,
+        document,
+        controller.signal,
+        async (commit) => {
+          const binding = await this.identity(request, generation);
+          this.active(generation);
+          controller.signal.throwIfAborted();
+          // After authorizing the file commit, wait for the publisher's result.
+          commit();
+          authorizedBinding = binding;
+        },
+      );
+      if (
+        !stat ||
+        !authorizedBinding ||
+        artifactGeneration !== this.artifactGeneration
+      )
+        return null;
+      const id = randomUUID();
+      this.artifacts.set(id, {
+        path: output.path,
+        stat,
+        binding: authorizedBinding,
+      });
+      return { id, name: basename(output.path) };
+    } catch (error) {
+      if (
+        error instanceof Error &&
+        (error.message === "LOCAL_SCOPE_AUTH_FAILED" ||
+          error.message === "LOCAL_SCOPE_IDENTITY_CHANGED")
+      )
+        throw error;
+      if (!authorizedBinding) {
+        if (
+          controller.signal.aborted &&
+          artifactGeneration === this.artifactGeneration
+        )
+          return null;
+        this.active(generation);
+      }
+      if (
+        error instanceof Error &&
+        /^LOCAL_(SCOPE|DOCX)_[A-Z_]+$/.test(error.message)
+      )
+        throw error;
+      if ((error as NodeJS.ErrnoException).code === "EEXIST")
+        fail("LOCAL_DOCX_EXISTS");
+      return fail("LOCAL_DOCX_SAVE_FAILED");
+    } finally {
+      if (this.docx === controller) this.docx = undefined;
+    }
+  }
+
+  async openDocx(
+    request: ScopeSession & { id: string },
+    openFile: (path: string) => Promise<string>,
+  ): Promise<void> {
+    const generation = this.generation;
+    const binding = await this.identity(request, generation);
+    this.active(generation);
+    const result = this.artifacts.get(request.id);
+    if (result?.binding !== binding) fail("LOCAL_SCOPE_REVOKED");
+    try {
+      const file = lstatSync(result.path, { bigint: true });
+      if (
+        !file.isFile() ||
+        file.dev !== result.stat.dev ||
+        file.ino !== result.stat.ino ||
+        realpathSync(result.path) !== result.path
+      )
+        fail("LOCAL_SCOPE_UNSAFE_PATH");
+      if (await openFile(result.path)) fail("LOCAL_DOCX_OPEN_FAILED");
+    } catch (error) {
+      if (error instanceof Error && error.message === "LOCAL_SCOPE_UNSAFE_PATH")
+        throw error;
+      fail("LOCAL_DOCX_OPEN_FAILED");
+    }
+  }
+
+  private async takeScopes(
+    request: ScopeConsumption,
+    generation: number,
+  ): Promise<Scope[]> {
     if (
       !request ||
       !Array.isArray(request.ids) ||
@@ -213,21 +401,34 @@ export class LocalFiles {
       new Set(request.ids).size !== request.ids.length
     )
       fail("LOCAL_SCOPE_INVALID");
-    const generation = this.generation;
     await this.identity(request, generation);
     const scopes = request.ids.map(
       (id) => this.scopes.get(id) ?? fail("LOCAL_SCOPE_REVOKED"),
     );
-    // Consume before asynchronous reads so a second request cannot reuse a grant.
+    // Reserve a selection before yielding so it cannot be used twice.
     for (const id of request.ids) this.scopes.delete(id);
+    return scopes;
+  }
+
+  async consume(request: ScopeConsumption): Promise<LocalContext> {
+    const generation = this.generation;
+    const scopes = await this.takeScopes(request, generation);
+    return this.readScopes(request, scopes, generation);
+  }
+
+  private async readScopes(
+    request: ScopeConsumption,
+    scopes: Scope[],
+    generation: number,
+    decode?: (document: Buffer) => Promise<string>,
+  ): Promise<LocalContext> {
     try {
       const files: File[] = [];
       for (const scope of scopes)
-        await this.collect(scope, scope.path, files, generation);
+        await this.collect(scope, scope.path, files, generation, !!decode);
       if (files.length === 0) fail("LOCAL_SCOPE_EMPTY");
       const contents: string[] = [];
       let characters = 0;
-      const copy = desktopLocale(request.locale);
       for (const file of files) {
         await this.identity(request, generation);
         await this.checkScope(file.scope);
@@ -260,12 +461,17 @@ export class LocalFiles {
           if (after.size !== before.size || after.mtimeMs !== before.mtimeMs)
             fail("LOCAL_SCOPE_UNSAFE_PATH");
           let content: string;
-          try {
-            content = new TextDecoder("utf-8", { fatal: true }).decode(
-              bytes.subarray(0, offset),
-            );
-          } catch {
-            fail("LOCAL_SCOPE_UNSUPPORTED_FILE");
+          if (decode && extname(file.path).toLowerCase() === ".docx") {
+            this.active(generation);
+            content = await decode(bytes.subarray(0, offset));
+          } else {
+            try {
+              content = new TextDecoder("utf-8", { fatal: true }).decode(
+                bytes.subarray(0, offset),
+              );
+            } catch {
+              fail("LOCAL_SCOPE_UNSUPPORTED_FILE");
+            }
           }
           if (content.includes("\0")) fail("LOCAL_SCOPE_UNSUPPORTED_FILE");
           characters += content.length;
@@ -273,18 +479,14 @@ export class LocalFiles {
           await this.checkScope(file.scope);
           if ((await realpath(file.path)) !== file.path)
             fail("LOCAL_SCOPE_UNSAFE_PATH");
-          contents.push(
-            `${copy.source}: ${JSON.stringify(
-              basename(file.path),
-            )}\n${content}`,
-          );
+          contents.push(content);
         } finally {
           await handle.close();
         }
       }
       await this.identity(request, generation);
       return {
-        text: `${copy.context}\n\n${contents.join("\n\n")}`,
+        text: contents.join("\n\n"),
         sources: files.map((file) => ({
           name: basename(file.path),
           path: file.path,

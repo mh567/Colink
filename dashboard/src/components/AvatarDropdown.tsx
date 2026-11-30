@@ -31,6 +31,7 @@ import cx from "classnames";
 import { authApi } from "../api/modules/auth";
 import { preferencesApi } from "../api/modules/preferences";
 import { clearAuthToken } from "../api/request";
+import { desktopLocalFiles } from "../api/desktop";
 import { disconnectDesktopDevice } from "../utils/desktopDevice";
 import { applyGuestLocale, applyUserLocale } from "../utils/locale";
 import { apiErrorMessage } from "../utils/apiError";
@@ -112,6 +113,9 @@ export default function AvatarDropdown({
   const handleLogout = useCallback(async () => {
     setMenuOpen(false);
     disconnectDesktopDevice();
+    void desktopLocalFiles()
+      ?.clear()
+      .catch(() => undefined);
     await authApi.logout();
     clearAuthToken();
     await applyGuestLocale();

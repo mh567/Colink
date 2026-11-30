@@ -404,6 +404,11 @@
       "logout_failed": "Could not log out. Try again."
     }
   },
+  "private_requests": {
+    "invalid_body": "Invalid request body",
+    "invalid_form_suggestion": "Invalid form suggestion request",
+    "client_disconnected": "Client disconnected"
+  },
   "errors": {
     "AUTH_FAILED": "Authentication failed.",
     "TOKEN_EXPIRED": "Session expired. Please sign in again.",
@@ -568,6 +573,7 @@
     "WEBAUTHN_LOGIN_DISABLED": "Passkey sign-in on the login page is turned off. An administrator can enable it under App settings → Passkeys.",
     "LOCAL_BROWSER_QUERY_FAILED": "The query failed. Ask your administrator to check the enterprise model configuration.",
     "LOCAL_FILE_AUDIT_CONFLICT": "The file event does not match the recorded authorization or operation stage.",
+    "LOCAL_MATERIAL_QUERY_FAILED": "Could not answer from the local materials. Check the enterprise model connection and try again.",
     "LOCAL_DOCX_GENERATION_FAILED": "Document generation failed; no file was written. Check the enabled intranet OpenAI-compatible model, disable API fallback, and verify the network and model output.",
     "LOCAL_PDF_GENERATION_FAILED": "PDF generation failed. Check the intranet model connection and try again.",
     "LOCAL_PDF_KNOWLEDGE_UNAVAILABLE": "PDF knowledge is unavailable. Ask an administrator to check the local or intranet embedding model, or select an expert without a knowledge base.",

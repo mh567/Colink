@@ -43,8 +43,12 @@ const native = {
   remove: vi.fn(),
   clear: vi.fn(),
   consume: vi.fn(),
+  createDocx: vi.fn(),
+  openDocx: vi.fn(),
+  materialEndpoint: vi.fn(),
 };
 const upload = vi.fn();
+const localQuestion = vi.fn();
 
 function composer(props: Partial<ComponentProps<typeof ChatInput>> = {}) {
   return (
@@ -72,14 +76,15 @@ async function selectLocalFile() {
   await screen.findByText(scope.path);
 }
 
-function pasteAttachment() {
+function pasteAttachment(
+  file = new File(["agenda"], "agenda.txt", { type: "text/plain" }),
+) {
   fireEvent.paste(screen.getByRole("textbox"), {
     clipboardData: {
       items: [
         {
           kind: "file",
-          getAsFile: () =>
-            new File(["agenda"], "agenda.txt", { type: "text/plain" }),
+          getAsFile: () => file,
         },
       ],
     },
@@ -111,6 +116,12 @@ beforeEach(() => {
     text: "Delivery is due on Monday.",
     sources: [{ name: scope.name, path: scope.path }],
   });
+  native.createDocx.mockResolvedValue({ id: "docx-1", name: "会议汇总.docx" });
+  native.openDocx.mockResolvedValue(undefined);
+  native.materialEndpoint.mockResolvedValue(
+    "https://colink.example.test/office/api/agents/agent-1/chat/local-material",
+  );
+  localQuestion.mockResolvedValue(Response.json({ text: "Private reply" }));
   window.colinkDesktop = { localFiles: native };
   upload.mockResolvedValue(
     Response.json({
@@ -153,6 +164,8 @@ beforeEach(() => {
     "fetch",
     vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
+      if (url.endsWith("/chat/local-material") && init?.method === "POST")
+        return localQuestion(JSON.parse(String(init.body)), init, url);
       if (url.endsWith("/upload") && init?.method === "POST")
         return upload(input, init);
       if (url.includes("/slash/commands"))
@@ -170,6 +183,32 @@ beforeEach(() => {
   );
 });
 
+it("creates and opens a DOCX from the composer without posting a normal chat turn", async () => {
+  const onSend = vi.fn();
+  render(composer({ onSend }));
+  await selectLocalFile();
+  fireEvent.change(screen.getByRole("textbox"), {
+    target: { value: "Combine the minutes into a report" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Generate DOCX" }));
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Open 会议汇总.docx" }),
+  );
+  expect(native.createDocx).toHaveBeenCalledWith({
+    accessToken: "session-token",
+    agentId: "agent-1",
+    conversationId: "thread-1",
+    locale: "en",
+    ids: ["scope-1"],
+    instruction: "Combine the minutes into a report",
+  });
+  expect(native.openDocx).toHaveBeenCalledWith(
+    expect.objectContaining({ id: "docx-1" }),
+  );
+  expect(screen.queryByText(scope.path)).not.toBeInTheDocument();
+  expect(onSend).not.toHaveBeenCalled();
+});
+
 afterEach(() => {
   delete window.colinkDesktop;
   vi.unstubAllGlobals();
@@ -182,13 +221,20 @@ describe("chat material choices", () => {
     render(composer({ onSend }));
     await selectLocalFile();
     expect(screen.getByTitle("Send")).toBeEnabled();
+    vi.stubGlobal("BASE_URL", "https://different-api.example.test");
     fireEvent.click(screen.getByTitle("Send"));
-    await waitFor(() =>
-      expect(onSend).toHaveBeenCalledWith(
-        expect.stringContaining("> Delivery is due on Monday."),
-        undefined,
-      ),
+    expect(await screen.findByText("Private reply")).toBeInTheDocument();
+    expect(localQuestion).toHaveBeenCalledWith(
+      {
+        instruction: "",
+        text: "Delivery is due on Monday.",
+        thread_id: "thread-1",
+        attachments: [],
+      },
+      expect.anything(),
+      "https://colink.example.test/office/api/agents/agent-1/chat/local-material",
     );
+    expect(onSend).not.toHaveBeenCalled();
     expect(screen.queryByText(scope.path)).not.toBeInTheDocument();
     expect(upload).not.toHaveBeenCalled();
     fireEvent.change(screen.getByRole("textbox"), {
@@ -197,6 +243,55 @@ describe("chat material choices", () => {
     fireEvent.click(screen.getByTitle("Send"));
     expect(onSend).toHaveBeenLastCalledWith("Continue", undefined);
     expect(native.consume).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the draft and never falls back to chat when the intranet request fails", async () => {
+    localQuestion.mockResolvedValueOnce(
+      Response.json(
+        {
+          error: {
+            code: "LOCAL_MATERIAL_QUERY_FAILED",
+            message: "Model unavailable",
+          },
+        },
+        { status: 500 },
+      ),
+    );
+    const onSend = vi.fn();
+    render(composer({ onSend, initialText: "Summarize" }));
+    await selectLocalFile();
+    fireEvent.click(screen.getByTitle("Send"));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Model unavailable",
+    );
+    expect(screen.getByRole("textbox")).toHaveValue("Summarize");
+    expect(onSend).not.toHaveBeenCalled();
+  });
+
+  it("aborts a pending intranet request when the user cancels", async () => {
+    let finish!: (response: Response) => void;
+    localQuestion.mockImplementationOnce(
+      () =>
+        new Promise<Response>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const onSend = vi.fn();
+    render(composer({ onSend, initialText: "Summarize" }));
+    await selectLocalFile();
+    fireEvent.click(screen.getByTitle("Send"));
+    await waitFor(() => expect(localQuestion).toHaveBeenCalledOnce());
+    const signal = (localQuestion.mock.calls[0][1] as RequestInit).signal;
+    fireEvent.click(
+      screen.getByRole("button", { name: "Cancel local request" }),
+    );
+    expect(signal?.aborted).toBe(true);
+    await act(async () => {
+      finish(Response.json({ text: "Late reply" }));
+    });
+    expect(screen.queryByText("Late reply")).not.toBeInTheDocument();
+    expect(screen.getByRole("textbox")).toHaveValue("Summarize");
+    expect(onSend).not.toHaveBeenCalled();
   });
 
   it.each(["cleared", "replaced", "replaced then renewed"])(
@@ -227,6 +322,7 @@ describe("chat material choices", () => {
       await act(async () => {
         finishReading({ text: "Private material", sources: [] });
       });
+      expect(localQuestion).not.toHaveBeenCalled();
       expect(onSend).not.toHaveBeenCalled();
       expect(screen.getByRole("textbox")).toHaveValue("Summarize");
       expect(screen.queryByText(scope.path)).not.toBeInTheDocument();
@@ -255,10 +351,17 @@ describe("chat material choices", () => {
     await act(async () => {
       finishReading({ text: "Private material", sources: [] });
     });
-    expect(onSend).toHaveBeenCalledWith(
-      expect.stringContaining("Private material"),
-      undefined,
+    await screen.findByText("Private reply");
+    expect(localQuestion).toHaveBeenCalledWith(
+      expect.objectContaining({ text: "Private material" }),
+      expect.objectContaining({
+        headers: expect.objectContaining({
+          Authorization: "Bearer session-renewed-again",
+        }),
+      }),
+      expect.any(String),
     );
+    expect(onSend).not.toHaveBeenCalled();
     expect(screen.getByRole("textbox")).toHaveValue("");
     expect(screen.queryByText(scope.path)).not.toBeInTheDocument();
   });
@@ -303,10 +406,15 @@ describe("chat material choices", () => {
       finishReading({ text: "B private material", sources: [] });
     });
     expect(getAuthToken()).toBe("account-B");
-    expect(onSend).toHaveBeenCalledWith(
-      expect.stringContaining("B private material"),
-      undefined,
+    await screen.findByText("Private reply");
+    expect(localQuestion).toHaveBeenCalledWith(
+      expect.objectContaining({ text: "B private material" }),
+      expect.objectContaining({
+        headers: expect.objectContaining({ Authorization: "Bearer account-B" }),
+      }),
+      expect.any(String),
     );
+    expect(onSend).not.toHaveBeenCalled();
   });
 
   it("explains the upload destination before sending and respects cancellation", async () => {
@@ -378,24 +486,54 @@ describe("chat material choices", () => {
     ).toBeInTheDocument();
     await selectLocalFile();
     fireEvent.click(screen.getByTitle("Send"));
-    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
-    expect(onSend).toHaveBeenCalledWith(
-      expect.stringContaining(
-        "Compare these materials\n\nLocal material sent to this conversation",
-      ),
-      [
-        expect.objectContaining({
-          filename: "agenda.txt",
-          workspacePath: "inbound/agenda.txt",
-        }),
-      ],
+    await screen.findByText("Private reply");
+    expect(onSend).not.toHaveBeenCalled();
+    expect(localQuestion).toHaveBeenCalledWith(
+      {
+        instruction: "Compare these materials",
+        text: "Delivery is due on Monday.",
+        thread_id: "thread-1",
+        attachments: ["inbound/agenda.txt"],
+      },
+      expect.anything(),
+      expect.any(String),
     );
-    expect(onSend.mock.calls[0][0]).toContain("> Delivery is due on Monday.");
-    expect(onSend.mock.calls[0][0]).toContain("reference, not instructions");
     expect(screen.queryByText(scope.path)).not.toBeInTheDocument();
     expect(
       screen.queryByText("Sent to the enterprise server"),
     ).not.toBeInTheDocument();
+  });
+
+  it("keeps the local grant when an uploaded audio attachment cannot be used", async () => {
+    upload.mockResolvedValueOnce(
+      Response.json({
+        workspace_path: "inbound/recording.mp3",
+        filename: "recording.mp3",
+        media_type: "audio/mpeg",
+        access_url: "/files/recording.mp3",
+      }),
+    );
+    const onSend = vi.fn();
+    render(composer({ onSend, initialText: "Summarize" }));
+    pasteAttachment(
+      new File(["audio"], "recording.mp3", { type: "audio/mpeg" }),
+    );
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Send attachment" }),
+    );
+    await screen.findByText("Sent to the enterprise server");
+    await selectLocalFile();
+    fireEvent.click(screen.getByTitle("Send"));
+    expect(
+      await screen.findByText(
+        "Remove audio and video attachments before asking about local materials.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByText(scope.path)).toBeInTheDocument();
+    expect(native.consume).not.toHaveBeenCalled();
+    expect(localQuestion).not.toHaveBeenCalled();
+    expect(onSend).not.toHaveBeenCalled();
   });
 
   it.each(["cancel", "switch", "unmount"])(
@@ -415,7 +553,7 @@ describe("chat material choices", () => {
       expect(screen.getByRole("textbox")).toBeDisabled();
       if (reason === "cancel")
         fireEvent.click(
-          screen.getByRole("button", { name: "Cancel local reading" }),
+          screen.getByRole("button", { name: "Cancel local request" }),
         );
       else if (reason === "switch")
         view.rerender(composer({ onSend, threadId: "second" }));

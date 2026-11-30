@@ -97,9 +97,11 @@ def test_sync_drop_closes_factory(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.parametrize("with_parent", [False, True], ids=["root", "nested"])
+@pytest.mark.parametrize("with_image", [False, True], ids=["text", "with-image"])
 async def test_intranet_model_does_not_send_private_content_to_enabled_tracing(
     monkeypatch: pytest.MonkeyPatch,
     with_parent: bool,
+    with_image: bool,
 ) -> None:
     import json
 
@@ -111,10 +113,21 @@ async def test_intranet_model_does_not_send_private_content_to_enabled_tracing(
     from octop.infra.utils import ssrf_guard
 
     provider = _provider("openai", "gpt-4o")
+    if with_image:
+        provider.models[0].input.append("image")
     question = "How many items are in stock?"
     page_text = "Internal inventory: 42 items"
     answer = "The inventory has 42 items."
     public_input = "Public trace control"
+    private_image = "data:image/png;base64,dGVzdC1pbWFnZQ=="
+    prompt = (
+        [
+            {"type": "text", "text": f"{question}\n{page_text}"},
+            {"type": "image_url", "image_url": {"url": private_image}},
+        ]
+        if with_image
+        else f"{question}\n{page_text}"
+    )
     model_requests: list[httpx.Request] = []
 
     def respond(request: httpx.Request) -> httpx.Response:
@@ -157,7 +170,7 @@ async def test_intranet_model_does_not_send_private_content_to_enabled_tracing(
         with tracing_context(enabled=True, parent=parent, client=tracer):
             result = await factory.ainvoke_intranet_text(
                 "openai/gpt-4o",
-                f"{question}\n{page_text}",
+                prompt,
                 system="Answer using the visible page text.",
                 base_url=provider.base_url,
                 host="api.example.com",
@@ -172,8 +185,43 @@ async def test_intranet_model_does_not_send_private_content_to_enabled_tracing(
     assert len(model_requests) == 1
     assert model_requests[0].url == httpx.URL("https://api.example.com/v1/chat/completions")
     body = json.loads(model_requests[0].content)
-    assert body["messages"][-1]["content"] == f"{question}\n{page_text}"
+    assert body["messages"] == [
+        {"role": "system", "content": "Answer using the visible page text."},
+        {"role": "user", "content": prompt},
+    ]
+    assert "tools" not in body
     trace_payloads = repr(trace_writes.call_args_list)
     assert public_input in trace_payloads
-    for private_text in (page_text, question, answer):
+    for private_text in (page_text, question, answer, private_image):
         assert private_text not in trace_payloads
+
+
+async def test_intranet_model_rejects_images_instead_of_dropping_them(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from octop.infra.utils import ssrf_guard
+
+    provider = _provider("openai", "text-model")
+    factory = HostModelFactory()
+    factory.sync([provider])
+
+    def forbidden_transport(*args: object, **kwargs: object) -> None:
+        pytest.fail("The text-only model must not be contacted")
+
+    monkeypatch.setattr(ssrf_guard, "PinnedIPTransport", forbidden_transport)
+
+    try:
+        with pytest.raises(ValueError, match="does not accept images"):
+            await factory.ainvoke_intranet_text(
+                "openai/text-model",
+                [
+                    {"type": "text", "text": "Describe this image."},
+                    {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}},
+                ],
+                system="Answer using the material provided.",
+                base_url=provider.base_url,
+                host="api.example.com",
+                pin_ip="10.20.30.40",
+            )
+    finally:
+        factory.close()

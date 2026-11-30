@@ -1,3 +1,5 @@
+import { applyRenewedAccessToken } from "./request";
+
 export interface LocalFileScope {
   id: string;
   name: string;
@@ -12,16 +14,26 @@ export interface LocalFileIdentity {
   locale: "zh" | "en";
 }
 
+export interface LocalDocxArtifact {
+  id: string;
+  name: string;
+}
+
 export interface DesktopLocalFiles {
   select(
     request: LocalFileIdentity & { kind: "files" | "directory" },
   ): Promise<LocalFileScope[]>;
   remove(id: string): Promise<void>;
-  clear(): Promise<void>;
+  clear(mode?: "scopes"): Promise<void>;
   consume(request: LocalFileIdentity & { ids: string[] }): Promise<{
     text: string;
     sources: Array<{ name: string; path: string }>;
   }>;
+  materialEndpoint?(agentId: string): Promise<string>;
+  createDocx?(
+    request: LocalFileIdentity & { ids: string[]; instruction: string },
+  ): Promise<LocalDocxArtifact | null>;
+  openDocx?(request: LocalFileIdentity & { id: string }): Promise<void>;
 }
 
 declare global {
@@ -32,4 +44,35 @@ declare global {
 
 export function desktopLocalFiles(): DesktopLocalFiles | undefined {
   return window.colinkDesktop?.localFiles;
+}
+
+export async function askLocalMaterial(
+  endpoint: string,
+  accessToken: string,
+  body: {
+    instruction: string;
+    text: string;
+    thread_id: string | null;
+    attachments: string[];
+  },
+  signal: AbortSignal,
+  locale: LocalFileIdentity["locale"],
+): Promise<{ text: string }> {
+  const headers = {
+    Authorization: `Bearer ${accessToken}`,
+    "Content-Type": "application/json",
+    "Accept-Language": locale,
+  };
+  const response = await fetch(endpoint, {
+    method: "POST",
+    body: JSON.stringify(body),
+    headers,
+    credentials: "omit",
+    redirect: "error",
+    cache: "no-store",
+    signal,
+  });
+  if (!response.ok) throw new Error(await response.text());
+  applyRenewedAccessToken(response, headers);
+  return (await response.json()) as { text: string };
 }
