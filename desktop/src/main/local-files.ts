@@ -35,14 +35,16 @@ export type ArtifactPublisher = (
 const MAX_FILES = 20;
 const MAX_BYTES = 1024 * 1024;
 const MAX_CHARACTERS = 60_000;
+const LOCAL_FILE_ERROR = /^LOCAL_(SCOPE|DOCX|XLSX|PPTX)_[A-Z_]+$/;
 const FILE_ACTIONS: Readonly<
   Partial<Record<string, readonly LocalFileAction[]>>
 > = {
-  ".txt": ["ask", "docx"],
-  ".md": ["ask", "docx"],
-  ".csv": ["ask", "docx"],
-  ".docx": ["docx"],
+  ".txt": ["ask", "docx", "pptx"],
+  ".md": ["ask", "docx", "pptx"],
+  ".csv": ["ask", "docx", "pptx"],
+  ".docx": ["docx", "pptx"],
   ".xlsx": ["xlsx"],
+  ".pptx": ["pptx"],
 };
 
 export const localFileExtensions = Object.keys(FILE_ACTIONS).map((ext) =>
@@ -281,10 +283,7 @@ export class LocalFiles {
   }
 
   private readError(error: unknown): never {
-    if (
-      error instanceof Error &&
-      /^LOCAL_(SCOPE|DOCX|XLSX)_[A-Z_]+$/.test(error.message)
-    )
+    if (error instanceof Error && LOCAL_FILE_ERROR.test(error.message))
       throw error;
     fail("LOCAL_SCOPE_READ_FAILED");
   }
@@ -294,7 +293,11 @@ export class LocalFiles {
     pick: () => Promise<string | undefined>,
     generate: (text: string, signal: AbortSignal) => Promise<Buffer>,
     publish: ArtifactPublisher,
-    decode?: (document: Buffer, signal: AbortSignal) => Promise<string>,
+    decode?: (
+      document: Buffer,
+      signal: AbortSignal,
+      format: DocumentFormat,
+    ) => Promise<string>,
     format: DocumentFormat = "docx",
   ): Promise<LocalArtifact | null> {
     if (
@@ -320,7 +323,9 @@ export class LocalFiles {
         request,
         scopes,
         generation,
-        decode && ((bytes) => decode(bytes, controller.signal)),
+        decode &&
+          ((bytes, sourceFormat) =>
+            decode(bytes, controller.signal, sourceFormat)),
         format,
       );
       const text = context.text.trim();
@@ -370,10 +375,7 @@ export class LocalFiles {
           return null;
         this.active(generation);
       }
-      if (
-        error instanceof Error &&
-        /^LOCAL_(SCOPE|DOCX|XLSX)_[A-Z_]+$/.test(error.message)
-      )
+      if (error instanceof Error && LOCAL_FILE_ERROR.test(error.message))
         throw error;
       if ((error as NodeJS.ErrnoException).code === "EEXIST")
         fail(`LOCAL_${format.toUpperCase()}_EXISTS`);
@@ -444,7 +446,7 @@ export class LocalFiles {
     request: ScopeConsumption,
     scopes: Scope[],
     generation: number,
-    decode?: (document: Buffer) => Promise<string>,
+    decode?: (document: Buffer, format: DocumentFormat) => Promise<string>,
     format?: DocumentFormat,
   ): Promise<LocalContext> {
     try {
@@ -460,6 +462,7 @@ export class LocalFiles {
       if (files.length === 0) fail("LOCAL_SCOPE_EMPTY");
       const contents: string[] = [];
       let characters = 0;
+      let hasPresentationText = false;
       for (const file of files) {
         await this.identity(request, generation);
         await this.checkScope(file.scope);
@@ -492,9 +495,12 @@ export class LocalFiles {
           if (after.size !== before.size || after.mtimeMs !== before.mtimeMs)
             fail("LOCAL_SCOPE_UNSAFE_PATH");
           let content: string;
-          if (decode && extname(file.path).toLowerCase() === `.${format}`) {
+          const extension = extname(file.path).toLowerCase();
+          const sourceFormat =
+            format === "pptx" && extension === ".docx" ? "docx" : format;
+          if (decode && sourceFormat && extension === `.${sourceFormat}`) {
             this.active(generation);
-            content = await decode(bytes.subarray(0, offset));
+            content = await decode(bytes.subarray(0, offset), sourceFormat);
           } else {
             try {
               content = new TextDecoder("utf-8", { fatal: true }).decode(
@@ -510,6 +516,12 @@ export class LocalFiles {
               name: basename(file.path),
               workbook: JSON.parse(content),
             });
+          } else if (format === "pptx") {
+            hasPresentationText ||= !!content.trim();
+            content = JSON.stringify({
+              name: basename(file.path),
+              text: content,
+            });
           }
           characters += content.length;
           if (characters > MAX_CHARACTERS) fail("LOCAL_SCOPE_LIMIT");
@@ -522,9 +534,12 @@ export class LocalFiles {
         }
       }
       await this.identity(request, generation);
+      if (format === "pptx" && !hasPresentationText) fail("LOCAL_SCOPE_EMPTY");
       return {
         text:
-          format === "xlsx" ? `[${contents.join(",")}]` : contents.join("\n\n"),
+          format === "xlsx" || format === "pptx"
+            ? `[${contents.join(",")}]`
+            : contents.join("\n\n"),
         sources: files.map((file) => ({
           name: basename(file.path),
           path: file.path,

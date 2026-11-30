@@ -1024,6 +1024,11 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
                 ? () => void localFiles.createArtifact("xlsx", text.trim())
                 : undefined
             }
+            onCreatePptx={
+              localFiles.pptxAvailable
+                ? () => void localFiles.createArtifact("pptx", text.trim())
+                : undefined
+            }
             onOpenArtifact={(id) => void localFiles.openArtifact(id)}
           />
 

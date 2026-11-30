@@ -327,9 +327,26 @@ function registerIPC(): void {
       server!,
     ).href;
   });
-  for (const format of ["docx", "xlsx"] as const) {
-    const channel =
-      format === "xlsx" ? CHANNELS.createXlsx : CHANNELS.createDocx;
+  for (const { format, channel, title, name } of [
+    {
+      format: "docx",
+      channel: CHANNELS.createDocx,
+      title: "saveDocx",
+      name: "docxName",
+    },
+    {
+      format: "xlsx",
+      channel: CHANNELS.createXlsx,
+      title: "saveXlsx",
+      name: "xlsxName",
+    },
+    {
+      format: "pptx",
+      channel: CHANNELS.createPptx,
+      title: "savePptx",
+      name: "pptxName",
+    },
+  ] as const) {
     ipcMain.handle(channel, (event, request: DocumentCreation) => {
       sender(event);
       const target = server!;
@@ -342,9 +359,8 @@ function registerIPC(): void {
         async () => {
           const strings = desktopLocale(request.locale);
           const result = await dialog.showSaveDialog(window!, {
-            title: format === "xlsx" ? strings.saveXlsx : strings.saveDocx,
-            defaultPath:
-              format === "xlsx" ? strings.xlsxName : strings.docxName,
+            title: strings[title],
+            defaultPath: strings[name],
             filters: [{ name: format.toUpperCase(), extensions: [format] }],
             properties: ["dontAddToRecent"],
           });
@@ -368,9 +384,15 @@ function registerIPC(): void {
           );
         },
         (...args) => publishDocument(runtime!, ...args),
-        async (bytes, signal) =>
+        async (bytes, signal, sourceFormat) =>
           (
-            await documentCodec(await getRuntime(), "read", bytes, signal)
+            await documentCodec(
+              await getRuntime(),
+              "read",
+              bytes,
+              signal,
+              sourceFormat,
+            )
           ).toString("utf8"),
         format,
       );

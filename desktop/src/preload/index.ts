@@ -19,6 +19,8 @@ contextBridge.exposeInMainWorld("colinkDesktop", {
       ipcRenderer.invoke("colink:local-create-docx", request),
     createXlsx: (request: DocumentCreation) =>
       ipcRenderer.invoke("colink:local-create-xlsx", request),
+    createPptx: (request: DocumentCreation) =>
+      ipcRenderer.invoke("colink:local-create-pptx", request),
     openArtifact: (request: ScopeSession & { id: string }) =>
       ipcRenderer.invoke("colink:local-open-docx", request),
     openDocx: (request: ScopeSession & { id: string }) =>

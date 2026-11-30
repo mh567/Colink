@@ -1,7 +1,11 @@
 import { Button, Tooltip } from "antd";
-import { FileSpreadsheet, FileText, X } from "lucide-react";
+import { FileSpreadsheet, FileText, Presentation, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import type { LocalArtifact, LocalFileScope } from "../../../api/desktop";
+import type {
+  DocumentFormat,
+  LocalArtifact,
+  LocalFileScope,
+} from "../../../api/desktop";
 import styles from "../index.module.less";
 
 export default function ChatLocalFiles({
@@ -12,6 +16,7 @@ export default function ChatLocalFiles({
   onCancel,
   onCreateDocx,
   onCreateXlsx,
+  onCreatePptx,
   onOpenArtifact,
   creationDisabled,
   artifacts,
@@ -25,10 +30,11 @@ export default function ChatLocalFiles({
   onCancel: () => void;
   onCreateDocx?: () => void;
   onCreateXlsx?: () => void;
+  onCreatePptx?: () => void;
   onOpenArtifact: (id: string) => void;
   creationDisabled: boolean;
   artifacts: LocalArtifact[];
-  artifactFormat: "docx" | "xlsx";
+  artifactFormat: DocumentFormat;
   artifactStatus: "working" | "cancelling" | "cancelled" | "saved" | null;
 }) {
   const { t } = useTranslation();
@@ -69,12 +75,25 @@ export default function ChatLocalFiles({
           </p>
           {onCreateXlsx && <p>{t("localFiles.visibleSheets")}</p>}
           {[
-            { format: "docx", create: onCreateDocx, Icon: FileText },
-            { format: "xlsx", create: onCreateXlsx, Icon: FileSpreadsheet },
-          ].map(({ format, create, Icon }) =>
+            {
+              label: "localFiles.createDocx",
+              create: onCreateDocx,
+              Icon: FileText,
+            },
+            {
+              label: "localFiles.createXlsx",
+              create: onCreateXlsx,
+              Icon: FileSpreadsheet,
+            },
+            {
+              label: "localFiles.createPptx",
+              create: onCreatePptx,
+              Icon: Presentation,
+            },
+          ].map(({ label, create, Icon }) =>
             create && !busy ? (
               <Tooltip
-                key={format}
+                key={label}
                 title={
                   creationDisabled ? t("localFiles.documentInstruction") : ""
                 }
@@ -86,11 +105,7 @@ export default function ChatLocalFiles({
                     disabled={creationDisabled}
                     onClick={create}
                   >
-                    {t(
-                      format === "xlsx"
-                        ? "localFiles.createXlsx"
-                        : "localFiles.createDocx",
-                    )}
+                    {t(label)}
                   </Button>
                 </span>
               </Tooltip>

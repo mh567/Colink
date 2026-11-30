@@ -149,6 +149,33 @@ async def generate_local_xlsx(
 
 
 @private_body_router.post(
+    "/agents/{agent_id}/chat/local-pptx",
+    summary="Compose editable presentation slides using the active enterprise model",
+)
+async def generate_local_pptx(
+    agent_id: str,
+    body: LocalDocumentBody,
+    request: Request,
+    user: Any = Depends(current_user),
+    server: Any = Depends(get_server),
+) -> LocalMaterialText:
+    """Accept extracted text only. The desktop validates and saves the presentation."""
+    return await _run_local_material(
+        request,
+        user,
+        generate_chat_document_text(
+            server.services,
+            require_host_models(server),
+            user,
+            instruction=body.instruction,
+            text=body.text,
+            authorize=lambda: _authorize_local_material(request, server, agent_id, body.thread_id),
+            format="pptx",
+        ),
+    )
+
+
+@private_body_router.post(
     "/agents/{agent_id}/chat/local-material",
     summary="Answer using local material and the active enterprise model",
 )

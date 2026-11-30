@@ -4,6 +4,7 @@ import {
   askLocalMaterial,
   desktopLocalFiles,
   type LocalArtifact,
+  type DocumentFormat,
   type LocalFileAction,
   type LocalFileScope,
 } from "../../../api/desktop";
@@ -37,6 +38,14 @@ const ERROR_CODES = [
   "LOCAL_XLSX_INVALID_FILE",
   "LOCAL_XLSX_RUNTIME_MISSING",
   "LOCAL_XLSX_GENERATION_FAILED",
+  "LOCAL_PPTX_EXISTS",
+  "LOCAL_PPTX_SAVE_FAILED",
+  "LOCAL_PPTX_OPEN_FAILED",
+  "LOCAL_PPTX_INVALID_FILE",
+  "LOCAL_PPTX_UNSUPPORTED_CHART",
+  "LOCAL_PPTX_INVALID_REPORT",
+  "LOCAL_PPTX_RUNTIME_MISSING",
+  "LOCAL_PPTX_GENERATION_FAILED",
 ] as const;
 
 export function useChatLocalFiles(
@@ -77,7 +86,7 @@ export function useChatLocalFiles(
     getAuthToken() === artifactToken.current
       ? artifactsByScope[scopeKey] ?? []
       : [];
-  const [artifactFormat, setArtifactFormat] = useState<"docx" | "xlsx">("docx");
+  const [artifactFormat, setArtifactFormat] = useState<DocumentFormat>("docx");
   const [artifactStatus, setArtifactStatus] = useState<
     "working" | "cancelling" | "cancelled" | "saved" | null
   >(null);
@@ -304,10 +313,14 @@ export function useChatLocalFiles(
   );
 
   const createArtifact = async (
-    format: "docx" | "xlsx",
+    format: DocumentFormat,
     instruction: string,
   ) => {
-    const create = format === "xlsx" ? native?.createXlsx : native?.createDocx;
+    const create = {
+      docx: native?.createDocx,
+      xlsx: native?.createXlsx,
+      pptx: native?.createPptx,
+    }[format];
     if (!create || pending.current || !scopes.length) return;
     const startedAt = revision.current;
     const requestIdentity = identity();
@@ -396,22 +409,26 @@ export function useChatLocalFiles(
       (scope) =>
         scope.kind === "directory" ||
         // Earlier desktop clients only offered local text and DOCX files.
-        (scope.actions?.includes(action) ?? action !== "xlsx"),
+        (scope.actions?.includes(action) ??
+          (action === "ask" || action === "docx")),
     );
   const canAsk = supports("ask");
   const canCreateDocx = supports("docx");
   const canCreateXlsx = supports("xlsx");
+  const canCreatePptx =
+    supports("pptx") && !!native?.createPptx && !!native.openArtifact;
 
   return {
     available: !!native,
     canAsk,
-    incompatible: !canAsk && !canCreateDocx && !canCreateXlsx,
+    incompatible: !canAsk && !canCreateDocx && !canCreateXlsx && !canCreatePptx,
     docxAvailable:
       canCreateDocx &&
       !!native?.createDocx &&
       !!(native.openArtifact ?? native.openDocx),
     xlsxAvailable:
       canCreateXlsx && !!native?.createXlsx && !!native.openArtifact,
+    pptxAvailable: canCreatePptx,
     scopes,
     busy,
     error,
