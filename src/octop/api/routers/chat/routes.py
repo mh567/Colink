@@ -17,7 +17,7 @@ from octop.api.deps import authenticate_request, current_user, get_server
 from octop.api.routers.chat.history import _require_thread
 from octop.api.routers.chat.models import (
     HitlResumeBody,
-    LocalDocxBody,
+    LocalDocumentBody,
     LocalMaterialQuestion,
     LocalMaterialText,
     PolishBody,
@@ -37,7 +37,10 @@ from octop.infra.agents.experts.catalog import (
 from octop.infra.agents.settings.profile import welcome_from_row
 from octop.infra.agents.teams import is_team_agent
 from octop.infra.agents.teams.welcome import team_host_welcome_payload
-from octop.infra.control.intranet_model import generate_chat_docx_text, request_active_intranet_text
+from octop.infra.control.intranet_model import (
+    generate_chat_document_text,
+    request_active_intranet_text,
+)
 from octop.infra.control.local_material import LOCAL_MATERIAL_SYSTEM, build_local_material_prompt
 from octop.infra.errors import ErrorCode
 from octop.infra.gateway.hitl.coordinator import (
@@ -98,7 +101,7 @@ async def _run_local_material(
 )
 async def generate_local_docx(
     agent_id: str,
-    body: LocalDocxBody,
+    body: LocalDocumentBody,
     request: Request,
     user: Any = Depends(current_user),
     server: Any = Depends(get_server),
@@ -107,13 +110,40 @@ async def generate_local_docx(
     return await _run_local_material(
         request,
         user,
-        generate_chat_docx_text(
+        generate_chat_document_text(
             server.services,
             require_host_models(server),
             user,
             instruction=body.instruction,
             text=body.text,
             authorize=lambda: _authorize_local_material(request, server, agent_id, body.thread_id),
+        ),
+    )
+
+
+@private_body_router.post(
+    "/agents/{agent_id}/chat/local-xlsx",
+    summary="Organize XLSX data using the active enterprise model",
+)
+async def generate_local_xlsx(
+    agent_id: str,
+    body: LocalDocumentBody,
+    request: Request,
+    user: Any = Depends(current_user),
+    server: Any = Depends(get_server),
+) -> LocalMaterialText:
+    """Accept extracted cells only. The desktop validates and saves the workbook."""
+    return await _run_local_material(
+        request,
+        user,
+        generate_chat_document_text(
+            server.services,
+            require_host_models(server),
+            user,
+            instruction=body.instruction,
+            text=body.text,
+            authorize=lambda: _authorize_local_material(request, server, agent_id, body.thread_id),
+            format="xlsx",
         ),
     )
 

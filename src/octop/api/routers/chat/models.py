@@ -27,7 +27,7 @@ class LocalMaterialQuestion(LocalMaterialBody):
     ] = Field(default_factory=list, max_length=500)
 
 
-class LocalDocxBody(LocalMaterialBody):
+class LocalDocumentBody(LocalMaterialBody):
     instruction: str = Field(min_length=1, max_length=8000)
 
 

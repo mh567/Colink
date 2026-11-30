@@ -58,7 +58,7 @@ describe("local material in a conversation", () => {
     });
     let creation!: Promise<void>;
     act(() => {
-      creation = result.current.createDocx("整理资料");
+      creation = result.current.createArtifact("docx", "整理资料");
     });
 
     act(() => {
@@ -66,13 +66,13 @@ describe("local material in a conversation", () => {
     });
 
     expect(result.current.busy).toBe(true);
-    expect(result.current.docxStatus).toBe("cancelling");
+    expect(result.current.artifactStatus).toBe("cancelling");
     await act(async () => {
       finish(saved);
       await creation;
     });
-    expect(result.current.docx).toEqual([saved]);
-    expect(result.current.docxStatus).toBe("saved");
+    expect(result.current.artifacts).toEqual([saved]);
+    expect(result.current.artifactStatus).toBe("saved");
   });
 
   it("keeps previous completed DOCX files after a later attempt is cancelled", async () => {
@@ -90,11 +90,11 @@ describe("local material in a conversation", () => {
         await result.current.select("files");
       });
       await act(async () => {
-        await result.current.createDocx("整理资料");
+        await result.current.createArtifact("docx", "整理资料");
       });
     }
-    expect(result.current.docx).toEqual([first, second]);
-    expect(result.current.docxStatus).toBe("cancelled");
+    expect(result.current.artifacts).toEqual([first, second]);
+    expect(result.current.artifactStatus).toBe("cancelled");
   });
 
   it("drops saved DOCX access when a new blank conversation starts", async () => {
@@ -107,15 +107,15 @@ describe("local material in a conversation", () => {
       await result.current.select("files");
     });
     await act(async () => {
-      await result.current.createDocx("整理资料");
+      await result.current.createArtifact("docx", "整理资料");
     });
-    expect(result.current.docx).toHaveLength(1);
+    expect(result.current.artifacts).toHaveLength(1);
 
     act(() => {
       result.current.newConversation();
     });
 
-    expect(result.current.docx).toEqual([]);
+    expect(result.current.artifacts).toEqual([]);
   });
 
   afterEach(() => {

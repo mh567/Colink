@@ -7792,21 +7792,22 @@
     "action": "Use on this computer",
     "selectFiles": "Select local files",
     "selectFolder": "Select local folder",
-    "supportedHint": "Read TXT, MD or CSV for this message. DOCX sources can be used to generate a new DOCX.",
+    "supportedHint": "Read TXT, MD, or CSV here. DOCX and XLSX can be used to generate new files in the same format.",
     "desktopRequired": "Use the desktop app to read local files",
     "scopeTitle": "Local material for this message",
     "scopeHint": "Local originals stay here. The intranet model receives the text for this request. Replies appear in the current conversation.",
     "unsupportedMedia": "Remove audio and video attachments before asking about local materials.",
     "answerTitle": "Reply from the intranet model",
     "createDocx": "Generate DOCX",
-    "docxInstruction": "Enter document instructions in the message box (up to 8,000 characters).",
+    "createXlsx": "Generate XLSX",
+    "documentInstruction": "Enter instructions in the message box (up to 8,000 characters).",
     "cancelDocx": "Cancel generation",
     "openDocx": "Open {{name}}",
-    "docxStatus": {
-      "working": "Generating DOCX…",
+    "artifactStatus": {
+      "working": "Generating {{format}}…",
       "cancelling": "Cancelling generation…",
-      "cancelled": "DOCX generation cancelled.",
-      "saved": "DOCX saved."
+      "cancelled": "{{format}} generation cancelled.",
+      "saved": "{{format}} saved."
     },
     "remove": "Remove {{name}}",
     "cancel": "Cancel local request",
@@ -7816,18 +7817,24 @@
       "LOCAL_SCOPE_REVOKED": "The local selection was removed. Select the files again.",
       "LOCAL_SCOPE_IDENTITY_CHANGED": "Your account or conversation changed. Select the local files again.",
       "LOCAL_SCOPE_AUTH_FAILED": "Could not verify your session. Sign in again before selecting local files.",
-      "LOCAL_SCOPE_UNSUPPORTED_FILE": "Local reading currently supports TXT, MD and CSV files. Select a supported file.",
+      "LOCAL_SCOPE_UNSUPPORTED_FILE": "The selected file type is unavailable for this action. Choose different files.",
       "LOCAL_SCOPE_LIMIT": "The selection exceeds the reading limit. Select fewer files or a smaller folder.",
       "LOCAL_SCOPE_UNSAFE_PATH": "A file moved or is outside the selected scope. Select the files again.",
       "LOCAL_SCOPE_READ_FAILED": "Could not read the local material. Check the files and try again.",
       "LOCAL_SCOPE_UPDATE_REQUIRED": "Update the desktop app to use local materials in a question.",
-      "LOCAL_SCOPE_EMPTY": "The selection contains no readable text files.",
+      "LOCAL_SCOPE_EMPTY": "The selection contains no supported files.",
       "LOCAL_DOCX_EXISTS": "A file already exists at that location. Choose a new file name.",
       "LOCAL_DOCX_SAVE_FAILED": "Could not save the DOCX. Check the save location.",
       "LOCAL_DOCX_OPEN_FAILED": "Could not open the DOCX. Check the file and your document editor.",
       "LOCAL_DOCX_INVALID_FILE": "Could not read the selected DOCX. Check that it is intact and contains text.",
       "LOCAL_DOCX_RUNTIME_MISSING": "The DOCX runtime is missing. Install the complete desktop application.",
-      "LOCAL_DOCX_GENERATION_FAILED": "Could not generate the DOCX. Check the enterprise model and try again."
+      "LOCAL_DOCX_GENERATION_FAILED": "Could not generate the DOCX. Check the enterprise model and try again.",
+      "LOCAL_XLSX_EXISTS": "The destination already exists. Choose a new filename.",
+      "LOCAL_XLSX_SAVE_FAILED": "Could not save the XLSX. Check the destination.",
+      "LOCAL_XLSX_OPEN_FAILED": "Could not open the XLSX. Check the file and spreadsheet editor.",
+      "LOCAL_XLSX_INVALID_FILE": "Could not read the selected XLSX. Check that the file is intact and contains data.",
+      "LOCAL_XLSX_RUNTIME_MISSING": "XLSX support is missing. Install the complete desktop client.",
+      "LOCAL_XLSX_GENERATION_FAILED": "Could not generate the XLSX. Check the enterprise model or revise the instructions and retry."
     }
   }
 }

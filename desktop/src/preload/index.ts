@@ -1,6 +1,6 @@
 import { contextBridge, ipcRenderer } from "electron";
 import type {
-  DocxCreation,
+  DocumentCreation,
   ScopeConsumption,
   ScopeSelection,
   ScopeSession,
@@ -15,8 +15,12 @@ contextBridge.exposeInMainWorld("colinkDesktop", {
       ipcRenderer.invoke("colink:local-consume", request),
     materialEndpoint: (agentId: string) =>
       ipcRenderer.invoke("colink:local-material-endpoint", agentId),
-    createDocx: (request: DocxCreation) =>
+    createDocx: (request: DocumentCreation) =>
       ipcRenderer.invoke("colink:local-create-docx", request),
+    createXlsx: (request: DocumentCreation) =>
+      ipcRenderer.invoke("colink:local-create-xlsx", request),
+    openArtifact: (request: ScopeSession & { id: string }) =>
+      ipcRenderer.invoke("colink:local-open-docx", request),
     openDocx: (request: ScopeSession & { id: string }) =>
       ipcRenderer.invoke("colink:local-open-docx", request),
     remove: (id: string) => ipcRenderer.invoke("colink:local-remove", id),

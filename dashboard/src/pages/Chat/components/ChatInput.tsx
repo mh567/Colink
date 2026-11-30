@@ -992,9 +992,10 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
             error={localFiles.error}
             onRemove={(id) => void localFiles.remove(id)}
             onCancel={localFiles.cancel}
-            docx={localFiles.docx}
-            docxStatus={localFiles.docxStatus}
-            docxDisabled={
+            artifacts={localFiles.artifacts}
+            artifactStatus={localFiles.artifactStatus}
+            artifactFormat={localFiles.artifactFormat}
+            creationDisabled={
               !text.trim() ||
               text.trim().length > 8000 ||
               disabled ||
@@ -1003,11 +1004,24 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
               uploading
             }
             onCreateDocx={
-              localFiles.docxAvailable
-                ? () => void localFiles.createDocx(text.trim())
+              localFiles.docxAvailable &&
+              localFiles.scopes.every(
+                (scope) =>
+                  scope.kind === "directory" || !/\.xlsx$/i.test(scope.name),
+              )
+                ? () => void localFiles.createArtifact("docx", text.trim())
                 : undefined
             }
-            onOpenDocx={(id) => void localFiles.openDocx(id)}
+            onCreateXlsx={
+              localFiles.xlsxAvailable &&
+              localFiles.scopes.every(
+                (scope) =>
+                  scope.kind === "directory" || /\.xlsx$/i.test(scope.name),
+              )
+                ? () => void localFiles.createArtifact("xlsx", text.trim())
+                : undefined
+            }
+            onOpenArtifact={(id) => void localFiles.openArtifact(id)}
           />
 
           <div className={styles.inputRow} style={{ position: "relative" }}>

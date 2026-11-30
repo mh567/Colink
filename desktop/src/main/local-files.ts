@@ -11,9 +11,10 @@ import {
   sep,
 } from "node:path";
 import type {
-  DocxCreation,
+  DocumentCreation,
+  DocumentFormat,
   LocalContext,
-  LocalDocx,
+  LocalArtifact,
   LocalScope,
   ScopeConsumption,
   ScopeSelection,
@@ -23,9 +24,9 @@ import type {
 type Scope = LocalScope & { device: number; inode: number };
 type File = { path: string; scope: Scope; stat: Stats };
 type FileIdentity = { dev: bigint; ino: bigint };
-export type DocxOutput = { path: string; parent: FileIdentity };
-export type DocxPublisher = (
-  output: DocxOutput,
+export type ArtifactOutput = { path: string; parent: FileIdentity };
+export type ArtifactPublisher = (
+  output: ArtifactOutput,
   document: Buffer,
   signal: AbortSignal,
   authorize: (commit: () => void) => Promise<void>,
@@ -70,11 +71,11 @@ function sameFile(
   return a.dev === b.dev && a.ino === b.ino;
 }
 
-function outputSelection(path: string): DocxOutput {
+function outputSelection(path: string, format: DocumentFormat): ArtifactOutput {
   const name = basename(path);
   if (
     !isAbsolute(path) ||
-    extname(name).toLowerCase() !== ".docx" ||
+    extname(name).toLowerCase() !== `.${format}` ||
     /[:\\]/.test(name)
   )
     fail("LOCAL_SCOPE_UNSAFE_PATH");
@@ -84,7 +85,7 @@ function outputSelection(path: string): DocxOutput {
   const target = join(directory, name);
   try {
     lstatSync(target);
-    fail("LOCAL_DOCX_EXISTS");
+    fail(`LOCAL_${format.toUpperCase()}_EXISTS`);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
@@ -99,7 +100,7 @@ export class LocalFiles {
   >();
   private artifactGeneration = 0;
   private userId: number | undefined;
-  private docx?: AbortController;
+  private creation?: AbortController;
   private generation = 0;
   private binding: string | undefined;
 
@@ -117,7 +118,7 @@ export class LocalFiles {
   clearScopes(): void {
     this.generation++;
     this.scopes.clear();
-    this.docx?.abort();
+    this.creation?.abort();
     this.binding = undefined;
   }
 
@@ -125,7 +126,7 @@ export class LocalFiles {
     if (typeof id !== "string") fail("LOCAL_SCOPE_INVALID");
     this.generation++;
     this.scopes.delete(id);
-    this.docx?.abort();
+    this.creation?.abort();
   }
 
   private active(generation: number): void {
@@ -234,7 +235,7 @@ export class LocalFiles {
     path: string,
     files: File[],
     generation: number,
-    docx: boolean,
+    format?: DocumentFormat,
   ): Promise<void> {
     this.active(generation);
     await this.checkScope(scope);
@@ -247,11 +248,13 @@ export class LocalFiles {
       fail("LOCAL_SCOPE_UNSAFE_PATH");
     if (stat.isDirectory()) {
       for (const name of (await readdir(path)).sort())
-        await this.collect(scope, join(path, name), files, generation, docx);
+        await this.collect(scope, join(path, name), files, generation, format);
     } else if (stat.isFile()) {
       if (
         !(
-          docx ? [".txt", ".md", ".csv", ".docx"] : [".txt", ".md", ".csv"]
+          format === "xlsx"
+            ? [".xlsx"]
+            : [".txt", ".md", ".csv", ...(format === "docx" ? [".docx"] : [])]
         ).includes(extname(path).toLowerCase())
       )
         fail("LOCAL_SCOPE_UNSUPPORTED_FILE");
@@ -264,43 +267,45 @@ export class LocalFiles {
   private readError(error: unknown): never {
     if (
       error instanceof Error &&
-      /^LOCAL_(SCOPE|DOCX)_[A-Z_]+$/.test(error.message)
+      /^LOCAL_(SCOPE|DOCX|XLSX)_[A-Z_]+$/.test(error.message)
     )
       throw error;
     fail("LOCAL_SCOPE_READ_FAILED");
   }
 
-  async createDocx(
-    request: DocxCreation,
+  async createArtifact(
+    request: DocumentCreation,
     pick: () => Promise<string | undefined>,
     generate: (text: string, signal: AbortSignal) => Promise<Buffer>,
-    publish: DocxPublisher,
+    publish: ArtifactPublisher,
     decode?: (document: Buffer, signal: AbortSignal) => Promise<string>,
-  ): Promise<LocalDocx | null> {
+    format: DocumentFormat = "docx",
+  ): Promise<LocalArtifact | null> {
     if (
       !request ||
       typeof request.instruction !== "string" ||
       !request.instruction.trim() ||
       request.instruction.length > 8000 ||
-      this.docx
+      this.creation
     )
       fail("LOCAL_SCOPE_INVALID");
     const generation = this.generation;
     const artifactGeneration = this.artifactGeneration;
     const controller = new AbortController();
     let authorizedBinding: string | undefined;
-    this.docx = controller;
+    this.creation = controller;
     try {
       const scopes = await this.takeScopes(request, generation);
       const path = await pick();
       this.active(generation);
       if (!path) return null;
-      const output = outputSelection(path);
+      const output = outputSelection(path, format);
       const context = await this.readScopes(
         request,
         scopes,
         generation,
         decode && ((bytes) => decode(bytes, controller.signal)),
+        format,
       );
       const text = context.text.trim();
       if (text.length > MAX_CHARACTERS) fail("LOCAL_SCOPE_LIMIT");
@@ -351,18 +356,18 @@ export class LocalFiles {
       }
       if (
         error instanceof Error &&
-        /^LOCAL_(SCOPE|DOCX)_[A-Z_]+$/.test(error.message)
+        /^LOCAL_(SCOPE|DOCX|XLSX)_[A-Z_]+$/.test(error.message)
       )
         throw error;
       if ((error as NodeJS.ErrnoException).code === "EEXIST")
-        fail("LOCAL_DOCX_EXISTS");
-      return fail("LOCAL_DOCX_SAVE_FAILED");
+        fail(`LOCAL_${format.toUpperCase()}_EXISTS`);
+      return fail(`LOCAL_${format.toUpperCase()}_SAVE_FAILED`);
     } finally {
-      if (this.docx === controller) this.docx = undefined;
+      if (this.creation === controller) this.creation = undefined;
     }
   }
 
-  async openDocx(
+  async openArtifact(
     request: ScopeSession & { id: string },
     openFile: (path: string) => Promise<string>,
   ): Promise<void> {
@@ -371,6 +376,9 @@ export class LocalFiles {
     this.active(generation);
     const result = this.artifacts.get(request.id);
     if (result?.binding !== binding) fail("LOCAL_SCOPE_REVOKED");
+    const errorCode = `LOCAL_${extname(result.path)
+      .slice(1)
+      .toUpperCase()}_OPEN_FAILED`;
     try {
       const file = lstatSync(result.path, { bigint: true });
       if (
@@ -380,11 +388,11 @@ export class LocalFiles {
         realpathSync(result.path) !== result.path
       )
         fail("LOCAL_SCOPE_UNSAFE_PATH");
-      if (await openFile(result.path)) fail("LOCAL_DOCX_OPEN_FAILED");
+      if (await openFile(result.path)) fail(errorCode);
     } catch (error) {
       if (error instanceof Error && error.message === "LOCAL_SCOPE_UNSAFE_PATH")
         throw error;
-      fail("LOCAL_DOCX_OPEN_FAILED");
+      fail(errorCode);
     }
   }
 
@@ -421,11 +429,18 @@ export class LocalFiles {
     scopes: Scope[],
     generation: number,
     decode?: (document: Buffer) => Promise<string>,
+    format?: DocumentFormat,
   ): Promise<LocalContext> {
     try {
       const files: File[] = [];
       for (const scope of scopes)
-        await this.collect(scope, scope.path, files, generation, !!decode);
+        await this.collect(
+          scope,
+          scope.path,
+          files,
+          generation,
+          decode ? format : undefined,
+        );
       if (files.length === 0) fail("LOCAL_SCOPE_EMPTY");
       const contents: string[] = [];
       let characters = 0;
@@ -461,7 +476,7 @@ export class LocalFiles {
           if (after.size !== before.size || after.mtimeMs !== before.mtimeMs)
             fail("LOCAL_SCOPE_UNSAFE_PATH");
           let content: string;
-          if (decode && extname(file.path).toLowerCase() === ".docx") {
+          if (decode && extname(file.path).toLowerCase() === `.${format}`) {
             this.active(generation);
             content = await decode(bytes.subarray(0, offset));
           } else {
@@ -474,6 +489,12 @@ export class LocalFiles {
             }
           }
           if (content.includes("\0")) fail("LOCAL_SCOPE_UNSUPPORTED_FILE");
+          if (format === "xlsx") {
+            content = JSON.stringify({
+              name: basename(file.path),
+              workbook: JSON.parse(content),
+            });
+          }
           characters += content.length;
           if (characters > MAX_CHARACTERS) fail("LOCAL_SCOPE_LIMIT");
           await this.checkScope(file.scope);
@@ -486,7 +507,8 @@ export class LocalFiles {
       }
       await this.identity(request, generation);
       return {
-        text: contents.join("\n\n"),
+        text:
+          format === "xlsx" ? `[${contents.join(",")}]` : contents.join("\n\n"),
         sources: files.map((file) => ({
           name: basename(file.path),
           path: file.path,

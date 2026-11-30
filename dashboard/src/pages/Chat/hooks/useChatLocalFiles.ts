@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import {
   askLocalMaterial,
   desktopLocalFiles,
-  type LocalDocxArtifact,
+  type LocalArtifact,
   type LocalFileScope,
 } from "../../../api/desktop";
 import {
@@ -30,6 +30,12 @@ const ERROR_CODES = [
   "LOCAL_DOCX_INVALID_FILE",
   "LOCAL_DOCX_RUNTIME_MISSING",
   "LOCAL_DOCX_GENERATION_FAILED",
+  "LOCAL_XLSX_EXISTS",
+  "LOCAL_XLSX_SAVE_FAILED",
+  "LOCAL_XLSX_OPEN_FAILED",
+  "LOCAL_XLSX_INVALID_FILE",
+  "LOCAL_XLSX_RUNTIME_MISSING",
+  "LOCAL_XLSX_GENERATION_FAILED",
 ] as const;
 
 export function useChatLocalFiles(
@@ -63,12 +69,15 @@ export function useChatLocalFiles(
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const artifactToken = useRef(getAuthToken());
-  const [savedDocx, setSavedDocx] = useState<
-    Record<string, LocalDocxArtifact[]>
+  const [artifactsByScope, setArtifactsByScope] = useState<
+    Record<string, LocalArtifact[]>
   >({});
-  const docx =
-    getAuthToken() === artifactToken.current ? savedDocx[scopeKey] ?? [] : [];
-  const [docxStatus, setDocxStatus] = useState<
+  const artifacts =
+    getAuthToken() === artifactToken.current
+      ? artifactsByScope[scopeKey] ?? []
+      : [];
+  const [artifactFormat, setArtifactFormat] = useState<"docx" | "xlsx">("docx");
+  const [artifactStatus, setArtifactStatus] = useState<
     "working" | "cancelling" | "cancelled" | "saved" | null
   >(null);
 
@@ -93,10 +102,10 @@ export function useChatLocalFiles(
       setScopes([]);
       setBusy(false);
       setError(null);
-      setDocxStatus(null);
+      setArtifactStatus(null);
       if (forgetArtifacts) {
         artifactToken.current = getAuthToken();
-        setSavedDocx({});
+        setArtifactsByScope({});
         setLocalAnswer(null);
       }
       void native
@@ -293,8 +302,12 @@ export function useChatLocalFiles(
     [native, scopes, scopeKey, identity, errorMessage, clear, t, threadId],
   );
 
-  const createDocx = async (instruction: string) => {
-    if (!native?.createDocx || pending.current || !scopes.length) return;
+  const createArtifact = async (
+    format: "docx" | "xlsx",
+    instruction: string,
+  ) => {
+    const create = format === "xlsx" ? native?.createXlsx : native?.createDocx;
+    if (!create || pending.current || !scopes.length) return;
     const startedAt = revision.current;
     const requestIdentity = identity();
     const current = () =>
@@ -302,9 +315,10 @@ export function useChatLocalFiles(
     pending.current = true;
     setBusy(true);
     setError(null);
-    setDocxStatus("working");
+    setArtifactFormat(format);
+    setArtifactStatus("working");
     try {
-      const result = await native.createDocx({
+      const result = await create({
         ...requestIdentity,
         ids: scopes.map(({ id }) => id),
         instruction,
@@ -316,16 +330,16 @@ export function useChatLocalFiles(
           return;
         }
         if (result) {
-          setSavedDocx((previous) => ({
+          setArtifactsByScope((previous) => ({
             ...previous,
             [scopeKey]: [...(previous[scopeKey] ?? []), result],
           }));
         }
-        setDocxStatus(result ? "saved" : "cancelled");
+        setArtifactStatus(result ? "saved" : "cancelled");
       }
     } catch (cause) {
       if (current()) {
-        setDocxStatus(null);
+        setArtifactStatus(null);
         setError(errorMessage(cause));
       }
     } finally {
@@ -337,17 +351,14 @@ export function useChatLocalFiles(
     }
   };
 
-  const openDocx = async (id: string) => {
-    if (
-      !native?.openDocx ||
-      pending.current ||
-      !docx.some((file) => file.id === id)
-    )
+  const openArtifact = async (id: string) => {
+    const open = native?.openArtifact ?? native?.openDocx;
+    if (!open || pending.current || !artifacts.some((file) => file.id === id))
       return;
     const startedAt = revision.current;
     setError(null);
     try {
-      await native.openDocx({ ...identity(), id });
+      await open({ ...identity(), id });
     } catch (cause) {
       if (startedAt === revision.current && activeKey.current === scopeKey)
         setError(errorMessage(cause));
@@ -355,20 +366,20 @@ export function useChatLocalFiles(
   };
 
   const cancel = () => {
-    if (!pending.current || docxStatus === "cancelling") return;
-    if (docxStatus !== "working" || !native) {
+    if (!pending.current || artifactStatus === "cancelling") return;
+    if (artifactStatus !== "working" || !native) {
       clear();
       return;
     }
     const cancelledAt = revision.current;
-    setDocxStatus("cancelling");
+    setArtifactStatus("cancelling");
     void native.clear("scopes").catch((cause: unknown) => {
       if (
         cancelledAt === revision.current &&
         pending.current &&
         activeKey.current === scopeKey
       ) {
-        setDocxStatus("working");
+        setArtifactStatus("working");
         setError(errorMessage(cause));
       }
     });
@@ -381,7 +392,9 @@ export function useChatLocalFiles(
 
   return {
     available: !!native,
-    docxAvailable: !!native?.createDocx && !!native.openDocx,
+    docxAvailable:
+      !!native?.createDocx && !!(native.openArtifact ?? native.openDocx),
+    xlsxAvailable: !!native?.createXlsx && !!native.openArtifact,
     scopes,
     busy,
     error,
@@ -394,10 +407,11 @@ export function useChatLocalFiles(
       localAnswer?.key === scopeKey && getAuthToken() === artifactToken.current
         ? localAnswer.text
         : null,
-    docx,
-    docxStatus,
-    createDocx,
-    openDocx,
+    artifacts,
+    artifactStatus,
+    artifactFormat,
+    createArtifact,
+    openArtifact,
     cancel,
   };
 }

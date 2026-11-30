@@ -13,7 +13,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
   CHANNELS,
-  type DocxCreation,
+  type DocumentCreation,
   type ScopeConsumption,
   type ScopeSelection,
   type ScopeSession,
@@ -23,11 +23,11 @@ import { createDataPaths, type DataPaths } from "./data-paths.js";
 import { readConnection, saveConnection } from "./connection-store.js";
 import { LocalFiles } from "./local-files.js";
 import {
-  docxCodec,
-  docxRuntime,
-  publishDocx,
-  requestDocxText,
-} from "./local-docx.js";
+  documentCodec,
+  documentRuntime,
+  publishDocument,
+  requestDocumentText,
+} from "./local-document.js";
 import {
   buildSidecarEnv,
   ensureWizardPassword,
@@ -299,7 +299,7 @@ function registerIPC(): void {
             ? [
                 {
                   name: strings.files,
-                  extensions: ["txt", "md", "csv", "docx"],
+                  extensions: ["txt", "md", "csv", "docx", "xlsx"],
                 },
               ]
             : [],
@@ -327,47 +327,60 @@ function registerIPC(): void {
       server!,
     ).href;
   });
-  ipcMain.handle(CHANNELS.createDocx, (event, request: DocxCreation) => {
-    sender(event);
-    const target = server!;
-    const portable = portableRoot();
-    let runtime: Awaited<ReturnType<typeof docxRuntime>> | undefined;
-    const getRuntime = async () => (runtime ??= await docxRuntime(portable));
-    return local.createDocx(
-      request,
-      async () => {
-        const strings = desktopLocale(request.locale);
-        const result = await dialog.showSaveDialog(window!, {
-          title: strings.saveDocx,
-          defaultPath: strings.docxName,
-          filters: [{ name: "DOCX", extensions: ["docx"] }],
-          properties: ["dontAddToRecent"],
-        });
-        return result.canceled ? undefined : result.filePath;
-      },
-      async (source, signal) => {
-        const launch = await getRuntime();
-        const text = await requestDocxText(
-          target,
-          request,
-          source,
-          signal,
-          net.fetch as typeof fetch,
-        );
-        return docxCodec(launch, "write", Buffer.from(text, "utf8"), signal);
-      },
-      (...args) => publishDocx(runtime!, ...args),
-      async (bytes, signal) =>
-        (await docxCodec(await getRuntime(), "read", bytes, signal)).toString(
-          "utf8",
-        ),
-    );
-  });
+  for (const format of ["docx", "xlsx"] as const) {
+    const channel =
+      format === "xlsx" ? CHANNELS.createXlsx : CHANNELS.createDocx;
+    ipcMain.handle(channel, (event, request: DocumentCreation) => {
+      sender(event);
+      const target = server!;
+      const portable = portableRoot();
+      let runtime: Awaited<ReturnType<typeof documentRuntime>> | undefined;
+      const getRuntime = async () =>
+        (runtime ??= await documentRuntime(portable, format));
+      return local.createArtifact(
+        request,
+        async () => {
+          const strings = desktopLocale(request.locale);
+          const result = await dialog.showSaveDialog(window!, {
+            title: format === "xlsx" ? strings.saveXlsx : strings.saveDocx,
+            defaultPath:
+              format === "xlsx" ? strings.xlsxName : strings.docxName,
+            filters: [{ name: format.toUpperCase(), extensions: [format] }],
+            properties: ["dontAddToRecent"],
+          });
+          return result.canceled ? undefined : result.filePath;
+        },
+        async (source, signal) => {
+          const launch = await getRuntime();
+          const text = await requestDocumentText(
+            target,
+            request,
+            format,
+            source,
+            signal,
+            net.fetch as typeof fetch,
+          );
+          return documentCodec(
+            launch,
+            "write",
+            Buffer.from(text, "utf8"),
+            signal,
+          );
+        },
+        (...args) => publishDocument(runtime!, ...args),
+        async (bytes, signal) =>
+          (
+            await documentCodec(await getRuntime(), "read", bytes, signal)
+          ).toString("utf8"),
+        format,
+      );
+    });
+  }
   ipcMain.handle(
     CHANNELS.openDocx,
     (event, request: ScopeSession & { id: string }) => {
       sender(event);
-      return local.openDocx(request, shell.openPath);
+      return local.openArtifact(request, shell.openPath);
     },
   );
   ipcMain.handle(CHANNELS.remove, (event, id: string) => {

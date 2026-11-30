@@ -338,12 +338,14 @@ Electron 沿用上述登录、会话和聊天接口，一个输入框可同时�
 | `remove` | `id` → 移除尚未使用的范围 |
 | `clear` | `"scopes"` → 撤销本机资料范围和未提交的保存。无参数时同时撤销已保存成果的打开授权 |
 | `materialEndpoint` | `agentId` → 返回桌面当前连接的服务器上对应的本机资料提问地址 |
-| `createDocx` | `{ids,instruction,accessToken,agentId,conversationId,locale?}` → `{id,name}` 或取消时返回 `null`。由原生保存对话框指定新建位置 |
-| `openDocx` | `{id,accessToken,agentId,conversationId,locale?}` → 从本机用默认文档编辑器打开本次生成的文件 |
+| `createDocx`、`createXlsx` | `{ids,instruction,accessToken,agentId,conversationId,locale?}` → `{id,name}` 或取消时返回 `null`。由原生保存对话框指定新建位置 |
+| `openArtifact` | `{id,accessToken,agentId,conversationId,locale?}` → 用系统关联应用打开本机成果。旧版的 `openDocx` 仍可用 |
 
 已有会话使用实际 `thread_id`，未发送的草稿使用 `draft:<UUID>`。范围仅保存在原生进程内存，绑定用户、专家和当前会话。发送、移除、换会话、退出账号或窗口离开页面后失效。移除范围只停止之后的读取。符号链接、超限材料和不支持的格式明确报错。此桥仅在桌面客户端提供。
 
 `POST /agents/{id}/chat/local-docx` 接收 `{instruction,text,thread_id?}`，返回 `{text}`。任务要求最多 8,000 字符，提取正文及生成结果各最多 60,000 字符。接口校验登录账号、专家和已有会话，沿用本机 DOCX 的内网模型地址校验与无工具调用。转换和保存由客户端执行，不上传原件、路径或 DOCX 成品。任务结果不进聊天历史、知识库或长期记忆。
+
+`POST /agents/{id}/chat/local-xlsx` 使用相同的字段、权限和长度限制。`text` 是本机提取的工作簿列表，每份包含文件名与单元格数据，目录路径留在本机。返回的 `text` 是 `{"sheets":[{"name":"汇总","rows":[["金额",200]]}]}` 形式的 JSON。桌面使用包内 openpyxl 生成可编辑的新表格。新文件支持文本、数值、布尔值、空值及 `{"formula":"SUM(B2:B3)"}` 形式的同表公式，支持四则运算和 SUM、AVERAGE、MIN、MAX、COUNT，由办公软件重算。单个工作簿至多 10 张表、10,000 个单元格，日期以可读文本输出。工作簿原始格式、图表和宏不复制到成果。同名、越界、损坏输入或无法解析的模型结果均报错。
 
 `POST /agents/{id}/chat/local-material` 接收 `{instruction?,text,thread_id?,attachments?}`，返回 `{text}`。`attachments` 填当前专家下已确认上传的 `inbound/` 文件路径，仅附件所属专家的所有者可用。资料内容通过已校验的企业内网模型处理，公网地址、不可用模型以及当前无法处理的附件（如音视频）会明确拒绝。接口不沿用普通聊天的模型选择、工具、回退或历史上下文。
 

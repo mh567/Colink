@@ -13,7 +13,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { LocalFiles, type DocxPublisher } from "./local-files.js";
+import { LocalFiles, type ArtifactPublisher } from "./local-files.js";
 
 const session = {
   accessToken: "test-token",
@@ -22,7 +22,7 @@ const session = {
   locale: "zh" as const,
 };
 
-const publishFixture: DocxPublisher = async (
+const publishFixture: ArtifactPublisher = async (
   output,
   bytes,
   _signal,
@@ -87,7 +87,7 @@ test("DOCX generation only writes a new file at the picked destination", async (
       assert.ok(!text.includes("资料.txt"));
       return document;
     };
-    const result = await local.createDocx(
+    const result = await local.createArtifact(
       request,
       async () => output,
       generate,
@@ -98,13 +98,13 @@ test("DOCX generation only writes a new file at the picked destination", async (
     assert.equal(await readFile(file, "utf8"), "仅在本机选择的文本");
     assert.equal(await readFile(other, "utf8"), "第二条会议决定");
     let opened = "";
-    await local.openDocx({ ...session, id: result!.id }, async (path) => {
+    await local.openArtifact({ ...session, id: result!.id }, async (path) => {
       opened = path;
       return "";
     });
     assert.equal(opened, output);
     await assert.rejects(
-      local.createDocx(
+      local.createArtifact(
         request,
         async () => join(dir, "另外.docx"),
         generate,
@@ -117,7 +117,7 @@ test("DOCX generation only writes a new file at the picked destination", async (
       async () => [file],
     );
     await assert.rejects(
-      local.createDocx(
+      local.createArtifact(
         { ...request, ids: [newScope!.id] },
         async () => output,
         generate,
@@ -126,6 +126,89 @@ test("DOCX generation only writes a new file at the picked destination", async (
       /LOCAL_DOCX_EXISTS/,
     );
     assert.deepEqual(await readFile(output), document);
+  });
+});
+
+test("XLSX generation rejects unselected and damaged sources without publishing", async () => {
+  await fixture(async (_file, dir) => {
+    const source = join(dir, "损坏台账.xlsx");
+    const outside = join(dir, "未选择.xlsx");
+    const output = join(dir, "采购汇总.xlsx");
+    await writeFile(source, "damaged workbook");
+    await writeFile(outside, "not authorized");
+    const local = new LocalFiles(async () => 7);
+    const [scope] = await local.select(
+      { ...session, kind: "files" },
+      async () => [source],
+    );
+    const request = { ...session, instruction: "整理并核对金额" };
+    const pick = async () => output;
+    const generate = async () =>
+      assert.fail("damaged input must not reach the model");
+    const decode = async (bytes: Buffer) => {
+      assert.equal(bytes.toString(), "damaged workbook");
+      throw new Error("LOCAL_XLSX_INVALID_FILE");
+    };
+
+    await assert.rejects(
+      local.createArtifact(
+        { ...request, ids: [outside] },
+        pick,
+        generate,
+        publishFixture,
+        decode,
+        "xlsx",
+      ),
+      /LOCAL_SCOPE_REVOKED/,
+    );
+    await assert.rejects(
+      local.createArtifact(
+        { ...request, ids: [scope!.id] },
+        pick,
+        generate,
+        publishFixture,
+        decode,
+        "xlsx",
+      ),
+      /LOCAL_XLSX_INVALID_FILE/,
+    );
+    await assert.rejects(readFile(output), { code: "ENOENT" });
+    assert.equal(await readFile(source, "utf8"), "damaged workbook");
+    assert.equal(await readFile(outside, "utf8"), "not authorized");
+  });
+});
+
+test("XLSX uses selected workbook names without exposing their paths", async () => {
+  await fixture(async (_file, dir) => {
+    const paths = [join(dir, "一月.xlsx"), join(dir, "二月.xlsx")];
+    await Promise.all(
+      paths.map((path, index) => writeFile(path, String(index + 1))),
+    );
+    const local = new LocalFiles(async () => 7);
+    const scopes = await local.select(
+      { ...session, kind: "files" },
+      async () => paths,
+    );
+    const workbook = (amount: number) => ({
+      sheets: [{ name: "台账", rows: [[amount]] }],
+    });
+    const artifact = await local.createArtifact(
+      { ...session, ids: scopes.map(({ id }) => id), instruction: "汇总二月" },
+      async () => join(dir, "汇总.xlsx"),
+      async (text) => {
+        assert.deepEqual(JSON.parse(text), [
+          { name: "一月.xlsx", workbook: workbook(1) },
+          { name: "二月.xlsx", workbook: workbook(2) },
+        ]);
+        return Buffer.from("new workbook");
+      },
+      publishFixture,
+      async (bytes) => JSON.stringify(workbook(Number(bytes.toString()))),
+      "xlsx",
+    );
+    assert.equal(artifact?.name, "汇总.xlsx");
+    assert.equal(await readFile(paths[0]!, "utf8"), "1");
+    assert.equal(await readFile(paths[1]!, "utf8"), "2");
   });
 });
 
@@ -145,7 +228,7 @@ test("DOCX save is blocked when authority is lost, the directory changes, or the
         async () => [file],
       );
       await assert.rejects(
-        local.createDocx(
+        local.createArtifact(
           { ...session, ids: [scope!.id], instruction: "整理资料" },
           async () => path,
           async () => {
@@ -174,7 +257,7 @@ test("scope cancellation before publication leaves the previous DOCX available",
     const generate = async () => Buffer.from("test document");
     const [first] = await select();
     const firstPath = join(dir, "一.docx");
-    const saved = await local.createDocx(
+    const saved = await local.createArtifact(
       { ...session, ids: [first!.id], instruction: "整理资料" },
       async () => firstPath,
       generate,
@@ -183,7 +266,7 @@ test("scope cancellation before publication leaves the previous DOCX available",
 
     const [second] = await select();
     const secondPath = join(dir, "二.docx");
-    const cancelled = await local.createDocx(
+    const cancelled = await local.createArtifact(
       { ...session, ids: [second!.id], instruction: "整理资料" },
       async () => secondPath,
       generate,
@@ -195,13 +278,13 @@ test("scope cancellation before publication leaves the previous DOCX available",
 
     assert.equal(cancelled, null);
     await assert.rejects(readFile(secondPath), { code: "ENOENT" });
-    await local.openDocx({ ...session, id: saved!.id }, async (path) => {
+    await local.openArtifact({ ...session, id: saved!.id }, async (path) => {
       assert.equal(path, firstPath);
       return "";
     });
     local.clearScopes();
     await assert.rejects(
-      local.openDocx(
+      local.openArtifact(
         { ...session, conversationId: "another-conversation", id: saved!.id },
         async () => assert.fail("opened in another conversation"),
       ),
@@ -218,7 +301,7 @@ test("a scope cancellation after publication returns the saved DOCX", async () =
       async () => [file],
     );
     const path = join(dir, "已保存.docx");
-    const saved = await local.createDocx(
+    const saved = await local.createArtifact(
       { ...session, ids: [scope!.id], instruction: "整理资料" },
       async () => path,
       async () => Buffer.from("test document"),
@@ -231,7 +314,7 @@ test("a scope cancellation after publication returns the saved DOCX", async () =
 
     assert.equal(saved?.name, "已保存.docx");
     assert.equal(await readFile(path, "utf8"), "test document");
-    await local.openDocx({ ...session, id: saved!.id }, async (opened) => {
+    await local.openArtifact({ ...session, id: saved!.id }, async (opened) => {
       assert.equal(opened, path);
       return "";
     });
@@ -247,14 +330,14 @@ test("an account switch cannot open a DOCX made by the previous employee", async
       { ...session, kind: "files" },
       async () => [file],
     );
-    const result = await local.createDocx(
+    const result = await local.createArtifact(
       { ...session, ids: [scope!.id], instruction: "整理资料" },
       async () => join(dir, "成果.docx"),
       async () => Buffer.from("complete"),
       publishFixture,
     );
     await assert.rejects(
-      local.openDocx(
+      local.openArtifact(
         { ...session, accessToken: "other-token", id: result!.id },
         async () => {
           assert.fail(
