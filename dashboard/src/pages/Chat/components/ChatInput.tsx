@@ -667,6 +667,7 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
         runSlashCommand(slashItem);
         return;
       }
+      if (!localFiles.canAsk) return;
       const ta = textareaRef.current;
       const prevHeight = ta ? ta.getBoundingClientRect().height : 0;
 
@@ -931,8 +932,15 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
       t,
     ]);
 
+    const clientSlashAction = localFiles.canAsk
+      ? undefined
+      : matchSlashCommand(
+          materializeSkillSlashes(text.trim(), skillTokenRefs).trim(),
+        )?.spec.client_action;
     const canSend = Boolean(
       (text.trim() || attachments.length > 0 || localFiles.scopes.length > 0) &&
+        (localFiles.canAsk ||
+          (clientSlashAction && clientSlashAction !== "none")) &&
         !disabled &&
         !uploading &&
         !localFiles.busy,
@@ -989,12 +997,16 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
           <ChatLocalFiles
             scopes={localFiles.scopes}
             busy={localFiles.busy}
-            error={localFiles.error}
+            error={
+              localFiles.error ??
+              (localFiles.incompatible ? t("localFiles.mixedFormats") : null)
+            }
             onRemove={(id) => void localFiles.remove(id)}
             onCancel={localFiles.cancel}
-            docx={localFiles.docx}
-            docxStatus={localFiles.docxStatus}
-            docxDisabled={
+            artifacts={localFiles.artifacts}
+            artifactStatus={localFiles.artifactStatus}
+            artifactFormat={localFiles.artifactFormat}
+            creationDisabled={
               !text.trim() ||
               text.trim().length > 8000 ||
               disabled ||
@@ -1004,10 +1016,15 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
             }
             onCreateDocx={
               localFiles.docxAvailable
-                ? () => void localFiles.createDocx(text.trim())
+                ? () => void localFiles.createArtifact("docx", text.trim())
                 : undefined
             }
-            onOpenDocx={(id) => void localFiles.openDocx(id)}
+            onCreateXlsx={
+              localFiles.xlsxAvailable
+                ? () => void localFiles.createArtifact("xlsx", text.trim())
+                : undefined
+            }
+            onOpenArtifact={(id) => void localFiles.openArtifact(id)}
           />
 
           <div className={styles.inputRow} style={{ position: "relative" }}>

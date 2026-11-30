@@ -33,6 +33,7 @@ _REQ_RE = re.compile(r"^(?P<name>[A-Za-z0-9][A-Za-z0-9._-]*)(?:\s*==\s*(?P<ver>[
 _SMOKE_IMPORTS = (
     "octop",
     "docx",
+    "openpyxl",
     "fastapi",
     "cryptography.fernet",
     "langchain_core",
@@ -340,7 +341,7 @@ def _verify_pdf_worker(python: Path, root: Path) -> bool:
         return False
 
 
-def _verify_docx_worker(python: Path, root: Path) -> bool:
+def _verify_docx_worker(python: Path, root: Path, *, xlsx: bool = False) -> bool:
     worker = root / "docx/runner.py"
 
     def run(mode: str, data: bytes) -> bytes:
@@ -354,13 +355,21 @@ def _verify_docx_worker(python: Path, root: Path) -> bool:
         ).stdout
 
     try:
-        sample = "便携 DOCX 中文测试".encode()
-        document = run("write", b"# " + sample)
-        if not document.startswith(b"PK\x03\x04") or sample not in run("read", document):
+        sample = "便携 XLSX 中文测试" if xlsx else "便携 DOCX 中文测试"
+        data = (
+            json.dumps({"sheets": [{"name": "样表", "rows": [[sample, 123]]}]})
+            if xlsx
+            else "# " + sample
+        ).encode()
+        document = run("xlsx-write" if xlsx else "write", data)
+        if not document.startswith(b"PK\x03\x04"):
+            return False
+        extracted = run("xlsx-read" if xlsx else "read", document)
+        if sample.encode() not in extracted:
             return False
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp).resolve()
-            output = directory / "中文示例.docx"
+            output = directory / ("中文示例.xlsx" if xlsx else "中文示例.docx")
             stat = directory.stat()
             dev, ino = stat.st_dev, stat.st_ino
             if os.name == "nt":
@@ -368,9 +377,8 @@ def _verify_docx_worker(python: Path, root: Path) -> bool:
             metadata = json.dumps(
                 {"path": str(output), "dev": str(dev), "ino": str(ino), "size": len(document)}
             ).encode()
-            handshake, _, result = run("publish", metadata + b"\n" + document + b"1").partition(
-                b"\n"
-            )
+            command = "publish-xlsx" if xlsx else "publish"
+            handshake, _, result = run(command, metadata + b"\n" + document + b"1").partition(b"\n")
             if handshake != b"ready":
                 return False
             published = output.stat()
@@ -416,6 +424,7 @@ def main() -> int:
         "cryptography",
         "python-pptx",
         "python-docx",
+        "openpyxl",
         "octop-browser",
         "pypdf",
         "reportlab",
@@ -424,7 +433,14 @@ def main() -> int:
     ):
         expected = pins.get(dist)
         if expected is None:
-            if dist in ("python-docx", "pypdf", "reportlab", "pillow", "charset-normalizer"):
+            if dist in (
+                "python-docx",
+                "openpyxl",
+                "pypdf",
+                "reportlab",
+                "pillow",
+                "charset-normalizer",
+            ):
                 errors.append(f"{dist}: missing frozen requirement")
             continue
         got = _dist_version(dist)
@@ -438,6 +454,7 @@ def main() -> int:
             imported = importlib.import_module(mod)
             if mod.split(".")[0] in (
                 "docx",
+                "openpyxl",
                 "pypdf",
                 "reportlab",
                 "PIL",
@@ -449,6 +466,9 @@ def main() -> int:
 
     if not _verify_docx_worker(Path(sys.executable), packages.parent):
         errors.append("DOCX worker roundtrip or publication failed")
+
+    if not _verify_docx_worker(Path(sys.executable), packages.parent, xlsx=True):
+        errors.append("XLSX worker roundtrip or publication failed")
 
     if not _verify_pdf_worker(Path(sys.executable), packages.parent):
         errors.append("PDF worker roundtrip failed")

@@ -140,7 +140,7 @@ def test_cli_rejects_incomplete_or_ambiguous_installations(
     } == before
 
 
-def _copy_docx_runtime(packages: Path) -> None:
+def _copy_document_runtime(packages: Path) -> None:
     source = SCRIPT.parent.parent / "src"
     for filename in (
         "octop/__init__.py",
@@ -153,7 +153,7 @@ def _copy_docx_runtime(packages: Path) -> None:
         target = packages / filename
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source / filename, target)
-    for name in ("python-docx", "lxml", "typing_extensions"):
+    for name in ("python-docx", "lxml", "typing_extensions", "openpyxl", "et-xmlfile"):
         dist = distribution(name)
         for filename in dist.files or ():
             if ".." in filename.parts or "__pycache__" in filename.parts:
@@ -215,7 +215,7 @@ assert os.environ.get("TEST_BUNDLED_PYTHON") == "1"
     for name in [*(f"cached-{index}.whl" for index in range(10)), "uv-0.12.22-test.whl"]:
         (wheels / name).touch()
     site_packages, _ = _installation(tmp_path)
-    _copy_docx_runtime(site_packages)
+    _copy_document_runtime(site_packages)
 
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -306,6 +306,7 @@ PY
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     assert module._verify_docx_worker(packaged_python, root)
+    assert module._verify_docx_worker(packaged_python, root, xlsx=True)
     (root / "docx/runner.py").unlink()
     assert not module._verify_docx_worker(packaged_python, root)
 
@@ -357,6 +358,7 @@ def test_desktop_release_validates_the_reused_portable_archive(
     (portable / "requirements-linux-amd64.txt").write_text(
         "reportlab==4.4.9\npypdf==6.0\npillow==13.0\ncharset-normalizer==3.0\n"
         f"python-docx=={distribution('python-docx').version}\n"
+        f"openpyxl=={distribution('openpyxl').version}\n"
     )
 
     shutil.copytree(repo / "desktop" / "pdf", desktop / "pdf")
@@ -391,7 +393,7 @@ def test_desktop_release_validates_the_reused_portable_archive(
     for name in ("fastapi", "langchain_core", "langchain_openai", "pptx", "octop_browser"):
         (packages / f"{name}.py").touch()
     if runner == current_runner and alias is None and missing is None:
-        _copy_docx_runtime(packages)
+        _copy_document_runtime(packages)
     else:
         (packages / "octop").mkdir()
         (packages / "octop/__init__.py").touch()

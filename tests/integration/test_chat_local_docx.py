@@ -16,7 +16,10 @@ def _enable_api_docs(monkeypatch):
 
 
 @pytest.mark.parametrize("outcome", ["success", "public", "disabled", "other-user"])
-async def test_local_docx_uses_only_the_active_intranet_model(env, monkeypatch, outcome):
+@pytest.mark.parametrize("extension", ["docx", "xlsx"])
+async def test_local_document_uses_only_the_active_intranet_model(
+    env, monkeypatch, outcome, extension
+):
     client, server, admin = env
     await seed_intranet_provider(
         client, admin, "https://8.8.8.8/v1" if outcome == "public" else "http://10.20.30.40/v1"
@@ -27,6 +30,16 @@ async def test_local_docx_uses_only_the_active_intranet_model(env, monkeypatch, 
     employee_id = await resolve_user_id(client, admin, "alice")
     thread = await client.post(f"/api/agents/{agent_id}/threads", headers=employee)
     thread.raise_for_status()
+    source = (
+        '[{"name":"采购.xlsx","workbook":{"sheets":[{"name":"采购","rows":[["金额",200]]}]}}]'
+        if extension == "xlsx"
+        else "会议讨论下周计划。"
+    )
+    generated = (
+        '{"sheets":[{"name":"汇总","rows":[["总额",200]]}]}'
+        if extension == "xlsx"
+        else "整理后的中文正文"
+    )
 
     async def generate(*args, **kwargs):
         if outcome == "disabled":
@@ -34,7 +47,7 @@ async def test_local_docx_uses_only_the_active_intranet_model(env, monkeypatch, 
                 f"/api/users/{employee_id}", headers=admin, json={"disabled": True}
             )
             response.raise_for_status()
-        return "整理后的中文正文"
+        return generated
 
     model = AsyncMock(side_effect=generate)
     monkeypatch.setattr(
@@ -42,30 +55,34 @@ async def test_local_docx_uses_only_the_active_intranet_model(env, monkeypatch, 
     )
 
     response = await client.post(
-        f"/api/agents/{agent_id}/chat/local-docx",
+        f"/api/agents/{agent_id}/chat/local-{extension}",
         headers=admin if outcome == "other-user" else employee,
         json={
             "instruction": "整理会议记录",
-            "text": "会议讨论下周计划。",
+            "text": source,
             "thread_id": thread.json()["thread_id"],
         },
     )
 
     if outcome == "success":
         assert response.status_code == 200, response.text
-        assert response.json() == {"text": "整理后的中文正文"}
-        assert "会议讨论下周计划。" in model.call_args.args[1]
+        assert response.json() == {"text": generated}
+        assert source in model.call_args.args[1]
+        if extension == "xlsx":
+            assert '{"formula":"SUM(B2:B3)"}' in model.call_args.kwargs["system"]
         assert model.call_args.kwargs["pin_ip"] == "10.20.30.40"
         assert "tools" not in model.call_args.kwargs
         specification = await client.get("/api/openapi.json")
-        route = specification.json()["paths"]["/api/agents/{agent_id}/chat/local-docx"]["post"]
+        route = specification.json()["paths"][f"/api/agents/{{agent_id}}/chat/local-{extension}"][
+            "post"
+        ]
         assert route["requestBody"]["required"]
         assert route["responses"]["200"]["content"]["application/json"]["schema"]
         assert (await client.get("/api/docs")).status_code == 200
     else:
         assert response.status_code == {"public": 500, "disabled": 403, "other-user": 403}[outcome]
-        assert "整理后的中文正文" not in response.text
-        assert "会议讨论下周计划。" not in response.text
+        assert generated not in response.json().get("text", "")
+        assert source not in response.text
         assert model.await_count == (1 if outcome == "disabled" else 0)
 
 

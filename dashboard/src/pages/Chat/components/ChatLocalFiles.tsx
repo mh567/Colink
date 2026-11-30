@@ -1,7 +1,7 @@
 import { Button, Tooltip } from "antd";
-import { FileText, X } from "lucide-react";
+import { FileSpreadsheet, FileText, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import type { LocalDocxArtifact, LocalFileScope } from "../../../api/desktop";
+import type { LocalArtifact, LocalFileScope } from "../../../api/desktop";
 import styles from "../index.module.less";
 
 export default function ChatLocalFiles({
@@ -11,10 +11,12 @@ export default function ChatLocalFiles({
   onRemove,
   onCancel,
   onCreateDocx,
-  onOpenDocx,
-  docxDisabled,
-  docx,
-  docxStatus,
+  onCreateXlsx,
+  onOpenArtifact,
+  creationDisabled,
+  artifacts,
+  artifactStatus,
+  artifactFormat,
 }: {
   scopes: LocalFileScope[];
   busy: boolean;
@@ -22,13 +24,15 @@ export default function ChatLocalFiles({
   onRemove: (id: string) => void;
   onCancel: () => void;
   onCreateDocx?: () => void;
-  onOpenDocx: (id: string) => void;
-  docxDisabled: boolean;
-  docx: LocalDocxArtifact[];
-  docxStatus: "working" | "cancelling" | "cancelled" | "saved" | null;
+  onCreateXlsx?: () => void;
+  onOpenArtifact: (id: string) => void;
+  creationDisabled: boolean;
+  artifacts: LocalArtifact[];
+  artifactFormat: "docx" | "xlsx";
+  artifactStatus: "working" | "cancelling" | "cancelled" | "saved" | null;
 }) {
   const { t } = useTranslation();
-  if (!scopes.length && !busy && !error && !docx.length && !docxStatus)
+  if (!scopes.length && !busy && !error && !artifacts.length && !artifactStatus)
     return null;
   return (
     <section
@@ -63,44 +67,61 @@ export default function ChatLocalFiles({
               "Originals stay on this computer. Only the needed text goes to the enterprise model.",
             )}
           </p>
-          {onCreateDocx && !busy && (
-            <Tooltip
-              title={docxDisabled ? t("localFiles.docxInstruction") : ""}
-            >
-              <span>
-                <Button
-                  size="small"
-                  icon={<FileText size={14} />}
-                  disabled={docxDisabled}
-                  onClick={onCreateDocx}
-                >
-                  {t("localFiles.createDocx")}
-                </Button>
-              </span>
-            </Tooltip>
+          {onCreateXlsx && <p>{t("localFiles.visibleSheets")}</p>}
+          {[
+            { format: "docx", create: onCreateDocx, Icon: FileText },
+            { format: "xlsx", create: onCreateXlsx, Icon: FileSpreadsheet },
+          ].map(({ format, create, Icon }) =>
+            create && !busy ? (
+              <Tooltip
+                key={format}
+                title={
+                  creationDisabled ? t("localFiles.documentInstruction") : ""
+                }
+              >
+                <span>
+                  <Button
+                    size="small"
+                    icon={<Icon size={14} />}
+                    disabled={creationDisabled}
+                    onClick={create}
+                  >
+                    {t(
+                      format === "xlsx"
+                        ? "localFiles.createXlsx"
+                        : "localFiles.createDocx",
+                    )}
+                  </Button>
+                </span>
+              </Tooltip>
+            ) : null,
           )}
         </>
       )}
-      {docxStatus && (
-        <p role="status">{t(`localFiles.docxStatus.${docxStatus}`)}</p>
+      {artifactStatus && (
+        <p role="status">
+          {t(`localFiles.artifactStatus.${artifactStatus}`, {
+            format: artifactFormat.toUpperCase(),
+          })}
+        </p>
       )}
       {busy && (
         <button
           type="button"
           onClick={onCancel}
-          disabled={docxStatus === "cancelling"}
+          disabled={artifactStatus === "cancelling"}
         >
-          {docxStatus === "working" || docxStatus === "cancelling"
+          {artifactStatus === "working" || artifactStatus === "cancelling"
             ? t("localFiles.cancelDocx")
             : t("localFiles.cancel")}
         </button>
       )}
-      {docx.map((file) => (
+      {artifacts.map((file) => (
         <Button
           key={file.id}
           size="small"
           icon={<FileText size={14} />}
-          onClick={() => onOpenDocx(file.id)}
+          onClick={() => onOpenArtifact(file.id)}
           disabled={busy}
         >
           {t("localFiles.openDocx", { name: file.name })}

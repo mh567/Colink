@@ -3,6 +3,7 @@ export interface LocalScope {
   name: string;
   path: string;
   kind: "file" | "directory";
+  actions?: readonly LocalFileAction[];
 }
 
 export interface ScopeSession {
@@ -20,11 +21,14 @@ export interface ScopeConsumption extends ScopeSession {
   ids: string[];
 }
 
-export interface DocxCreation extends ScopeConsumption {
+export type DocumentFormat = "docx" | "xlsx";
+export type LocalFileAction = "ask" | DocumentFormat;
+
+export interface DocumentCreation extends ScopeConsumption {
   instruction: string;
 }
 
-export interface LocalDocx {
+export interface LocalArtifact {
   id: string;
   name: string;
 }
@@ -41,6 +45,7 @@ export const CHANNELS = {
   consume: "colink:local-consume",
   materialEndpoint: "colink:local-material-endpoint",
   createDocx: "colink:local-create-docx",
+  createXlsx: "colink:local-create-xlsx",
   openDocx: "colink:local-open-docx",
   connect: "colink:connect",
   setup: "colink:setup",

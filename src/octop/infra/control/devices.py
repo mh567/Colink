@@ -16,6 +16,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from octop.infra.control.intranet_model import (
     DOCUMENT_SOURCE_SYSTEM,
+    XLSX_RESULT_SYSTEM,
     document_prompt,
     request_intranet_text,
     require_intranet_model,
@@ -547,12 +548,7 @@ class DeviceManager:
         system = f"Produce only the requested document body as plain text. {DOCUMENT_SOURCE_SYSTEM}"
         if format == "xlsx":
             system = (
-                'Return only a JSON object: {"sheets":[{"name":"Sheet1","rows":[["label",1]]}]}. '
-                "Rows contain string, finite number, boolean, null or an explicit formula object "
-                '{"formula":"SUM(B2:B3)"}. Strings are always literal text, never formulas. '
-                "For calculations use same-sheet A1 references, arithmetic operators, "
-                "SUM, AVERAGE, MIN, MAX or COUNT; no external or cross-sheet references. "
-                "Preserve source values and use formulas for computed results. "
+                f"{XLSX_RESULT_SYSTEM}"
                 "Source display_rows carries formatted values alongside raw rows: preserve dates "
                 "as readable date strings and zero-padded identifiers as strings, never bare date serials. "
                 "Use raw numeric rows for arithmetic. Do not include display_rows in the output. "

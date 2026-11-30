@@ -68,12 +68,12 @@ function composer(props: Partial<ComponentProps<typeof ChatInput>> = {}) {
   );
 }
 
-async function selectLocalFile() {
+async function selectLocalFile(path = scope.path) {
   fireEvent.click(screen.getByRole("button", { name: "Use on this computer" }));
   fireEvent.click(
     await screen.findByRole("menuitem", { name: "Select local files" }),
   );
-  await screen.findByText(scope.path);
+  await screen.findByText(path);
 }
 
 function pasteAttachment(
@@ -207,6 +207,74 @@ it("creates and opens a DOCX from the composer without posting a normal chat tur
   );
   expect(screen.queryByText(scope.path)).not.toBeInTheDocument();
   expect(onSend).not.toHaveBeenCalled();
+});
+
+it("organizes a selected XLSX and opens the new workbook in the same conversation", async () => {
+  const createXlsx = vi
+    .fn()
+    .mockResolvedValue({ id: "xlsx-1", name: "采购汇总.xlsx" });
+  const openArtifact = vi.fn().mockResolvedValue(undefined);
+  window.colinkDesktop = {
+    localFiles: { ...native, createXlsx, openArtifact },
+  };
+  native.select.mockResolvedValueOnce([
+    {
+      ...scope,
+      path: "/采购/原始台账.xlsx",
+      name: "原始台账.xlsx",
+      actions: ["xlsx"],
+    },
+  ]);
+  const onSend = vi.fn();
+  render(composer({ onSend }));
+  await selectLocalFile("/采购/原始台账.xlsx");
+  fireEvent.change(screen.getByRole("textbox"), {
+    target: { value: "按货品整理并合计金额" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Generate XLSX" }));
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Open 采购汇总.xlsx" }),
+  );
+  expect(createXlsx).toHaveBeenCalledWith(
+    expect.objectContaining({
+      conversationId: "thread-1",
+      ids: ["scope-1"],
+      instruction: "按货品整理并合计金额",
+    }),
+  );
+  expect(openArtifact).toHaveBeenCalledWith(
+    expect.objectContaining({ id: "xlsx-1" }),
+  );
+  expect(onSend).not.toHaveBeenCalled();
+  expect(upload).not.toHaveBeenCalled();
+});
+
+it("prompts employees to separate XLSX from document files before proceeding", async () => {
+  window.colinkDesktop = {
+    localFiles: { ...native, createXlsx: vi.fn(), openArtifact: vi.fn() },
+  };
+  native.select.mockResolvedValueOnce([
+    { ...scope, actions: ["ask", "docx"] },
+    {
+      ...scope,
+      id: "sheet",
+      path: "/selected/ledger.xlsx",
+      name: "ledger.xlsx",
+      actions: ["xlsx"],
+    },
+  ]);
+  render(composer({ initialText: "Summarize" }));
+  await selectLocalFile();
+
+  expect(screen.getByRole("alert")).toHaveTextContent(
+    "Use XLSX files and other files separately.",
+  );
+  expect(screen.getByTitle("Send")).toBeDisabled();
+  expect(native.consume).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Remove ledger.xlsx" }));
+  await waitFor(() => expect(screen.getByTitle("Send")).toBeEnabled());
+  expect(screen.getByRole("button", { name: "Generate DOCX" })).toBeEnabled();
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 });
 
 afterEach(() => {
