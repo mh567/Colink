@@ -258,6 +258,50 @@ it.each([
   },
 );
 
+it.each([false, true])(
+  "shows file formats supported by the desktop bridge (PPTX enabled: %s)",
+  async (pptxEnabled) => {
+    window.colinkDesktop = {
+      localFiles: {
+        ...native,
+        createXlsx: vi.fn(),
+        openArtifact: vi.fn(),
+        ...(pptxEnabled ? { createPptx: vi.fn() } : {}),
+      },
+    };
+    render(composer());
+    fireEvent.mouseEnter(
+      screen.getByRole("button", { name: "Use on this computer" }),
+    );
+    const tooltip = await screen.findByRole("tooltip");
+    expect(tooltip).toHaveTextContent("DOCX");
+    expect(tooltip).toHaveTextContent("XLSX");
+    expect(tooltip.textContent?.includes("PPTX")).toBe(pptxEnabled);
+  },
+);
+
+it("names the invalid CSV when the desktop rejects PPTX generation", async () => {
+  window.colinkDesktop = {
+    localFiles: {
+      ...native,
+      createPptx: vi
+        .fn()
+        .mockRejectedValue(new Error("LOCAL_PPTX_INVALID_CSV:验收.csv")),
+      openArtifact: vi.fn(),
+    },
+  };
+  const file = { ...scope, name: "验收.csv", path: "/selected/验收.csv" };
+  native.select.mockResolvedValueOnce([{ ...file, actions: ["pptx"] }]);
+  render(composer({ initialText: "Summarize the report" }));
+  await selectLocalFile(file.path);
+  fireEvent.click(screen.getByRole("button", { name: "Generate PPTX" }));
+
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "CSV format is invalid in 验收.csv",
+  );
+  expect(screen.queryByRole("status")).not.toBeInTheDocument();
+});
+
 it("prompts employees to separate XLSX from document files before proceeding", async () => {
   window.colinkDesktop = {
     localFiles: { ...native, createXlsx: vi.fn(), openArtifact: vi.fn() },

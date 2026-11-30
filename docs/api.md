@@ -347,7 +347,7 @@ Electron 沿用上述登录、会话和聊天接口，一个输入框可同时�
 
 `POST /agents/{id}/chat/local-xlsx` 使用相同的字段、权限和长度限制。`text` 是本机提取的工作簿列表，每份包含文件名与可见工作表的单元格数据，隐藏表和目录路径留在本机。源公式包含表达式和桌面重算值，例如 `{"formula":"SUM(B2:B3)","value":200}`。返回的 `text` 是 `{"sheets":[{"name":"汇总","rows":[["金额",200]]}]}` 形式的 JSON。桌面使用包内 openpyxl 生成可编辑的新表格。新文件支持文本、数值、布尔值、空值及 `{"formula":"SUM(B2:B3)"}` 形式的同表公式。读取和保存均支持四则运算和 SUM、AVERAGE、MIN、MAX、COUNT，遇到不支持的公式或计算错误会明确失败。单个工作簿至多 10 张表、10,000 个单元格，日期以可读文本输出。工作簿原始格式、图表和宏不复制到成果。同名、越界、损坏输入或无法解析的模型结果均报错。
 
-`POST /agents/{id}/chat/local-pptx` 使用相同的字段、权限和长度限制。`text` 是一份 JSON 列表，每项包含文件名 `name` 及从选定 PPTX、DOCX 或 UTF-8 文本资料提取的文字 `text`，原件和目录路径留在本机。返回的 `text` 是 `{"slides":[{"title":"项目进展","bullets":["已完成验收"]}]}` 形式的 JSON。桌面使用包内的 python-pptx 验证内容并生成标题和要点可编辑的新文件。含图表、损坏或无可提取文字的源 PPTX 会报错，成果只写入用户选定的新路径。
+`POST /agents/{id}/chat/local-pptx` 使用相同的字段、权限和长度限制。`text` 是一份 JSON 列表，每项包含文件名 `name` 及从选定 PPTX、DOCX 或 UTF-8 文本资料提取的文字 `text`，原件和目录路径留在本机。CSV 字段引号格式错误时，桌面提示文件名并停止生成。返回的 `text` 是 `{"slides":[{"title":"项目进展","bullets":["已完成验收"]}]}` 形式的 JSON。桌面使用包内的 python-pptx 验证内容并生成标题和要点可编辑的新文件。含图表、损坏或无可提取文字的源 PPTX 会报错，成果只写入用户选定的新路径。
 
 `POST /agents/{id}/chat/local-material` 接收 `{instruction?,text,thread_id?,attachments?}`，返回 `{text}`。`attachments` 填当前专家下已确认上传的 `inbound/` 文件路径，仅附件所属专家的所有者可用。资料内容通过已校验的企业内网模型处理，公网地址、不可用模型以及当前无法处理的附件（如音视频）会明确拒绝。接口不沿用普通聊天的模型选择、工具、回退或历史上下文。
 

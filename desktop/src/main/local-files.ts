@@ -32,6 +32,21 @@ export type ArtifactPublisher = (
   signal: AbortSignal,
   authorize: (commit: () => void) => Promise<void>,
 ) => Promise<FileIdentity | null>;
+
+export class InvalidPptxCsv extends Error {
+  constructor(readonly fileName: string) {
+    super("LOCAL_PPTX_INVALID_CSV");
+  }
+}
+
+function hasValidCsvFields(text: string): boolean {
+  const field = /(?:"[^"]*(?:""[^"]*)*"|[^",\r\n]*)(?:,|\r\n?|\n|$)/y;
+  while (field.lastIndex < text.length) {
+    if (!field.test(text)) return false;
+  }
+  return true;
+}
+
 const MAX_FILES = 20;
 const MAX_BYTES = 1024 * 1024;
 const MAX_CHARACTERS = 60_000;
@@ -517,6 +532,8 @@ export class LocalFiles {
               workbook: JSON.parse(content),
             });
           } else if (format === "pptx") {
+            if (extension === ".csv" && !hasValidCsvFields(content))
+              throw new InvalidPptxCsv(basename(file.path));
             hasPresentationText ||= !!content.trim();
             content = JSON.stringify({
               name: basename(file.path),

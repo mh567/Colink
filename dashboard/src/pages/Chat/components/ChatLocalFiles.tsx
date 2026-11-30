@@ -8,15 +8,20 @@ import type {
 } from "../../../api/desktop";
 import styles from "../index.module.less";
 
+const documentIcons = {
+  docx: FileText,
+  xlsx: FileSpreadsheet,
+  pptx: Presentation,
+} satisfies Record<DocumentFormat, typeof FileText>;
+
 export default function ChatLocalFiles({
   scopes,
   busy,
   error,
   onRemove,
   onCancel,
-  onCreateDocx,
-  onCreateXlsx,
-  onCreatePptx,
+  creationFormats,
+  onCreate,
   onOpenArtifact,
   creationDisabled,
   artifacts,
@@ -28,9 +33,8 @@ export default function ChatLocalFiles({
   error: string | null;
   onRemove: (id: string) => void;
   onCancel: () => void;
-  onCreateDocx?: () => void;
-  onCreateXlsx?: () => void;
-  onCreatePptx?: () => void;
+  creationFormats: DocumentFormat[];
+  onCreate: (format: DocumentFormat) => void;
   onOpenArtifact: (id: string) => void;
   creationDisabled: boolean;
   artifacts: LocalArtifact[];
@@ -73,44 +77,34 @@ export default function ChatLocalFiles({
               "Originals stay on this computer. Only the needed text goes to the enterprise model.",
             )}
           </p>
-          {onCreateXlsx && <p>{t("localFiles.visibleSheets")}</p>}
-          {[
-            {
-              label: "localFiles.createDocx",
-              create: onCreateDocx,
-              Icon: FileText,
-            },
-            {
-              label: "localFiles.createXlsx",
-              create: onCreateXlsx,
-              Icon: FileSpreadsheet,
-            },
-            {
-              label: "localFiles.createPptx",
-              create: onCreatePptx,
-              Icon: Presentation,
-            },
-          ].map(({ label, create, Icon }) =>
-            create && !busy ? (
-              <Tooltip
-                key={label}
-                title={
-                  creationDisabled ? t("localFiles.documentInstruction") : ""
-                }
-              >
-                <span>
-                  <Button
-                    size="small"
-                    icon={<Icon size={14} />}
-                    disabled={creationDisabled}
-                    onClick={create}
-                  >
-                    {t(label)}
-                  </Button>
-                </span>
-              </Tooltip>
-            ) : null,
+          {creationFormats.includes("xlsx") && (
+            <p>{t("localFiles.visibleSheets")}</p>
           )}
+          {!busy &&
+            creationFormats.map((format) => {
+              const Icon = documentIcons[format];
+              return (
+                <Tooltip
+                  key={format}
+                  title={
+                    creationDisabled ? t("localFiles.documentInstruction") : ""
+                  }
+                >
+                  <span>
+                    <Button
+                      size="small"
+                      icon={<Icon size={14} />}
+                      disabled={creationDisabled}
+                      onClick={() => onCreate(format)}
+                    >
+                      {t("localFiles.createArtifact", {
+                        format: format.toUpperCase(),
+                      })}
+                    </Button>
+                  </span>
+                </Tooltip>
+              );
+            })}
         </>
       )}
       {artifactStatus && (

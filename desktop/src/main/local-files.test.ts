@@ -306,6 +306,66 @@ test("PPTX uses mixed selected documents and opens only the chosen output", asyn
   });
 });
 
+test("PPTX rejects malformed CSV before contacting the model or saving", async () => {
+  await fixture(async (_textFile, dir) => {
+    const name = "验收.csv";
+    const input = join(dir, name);
+    const output = join(dir, "验收汇报.pptx");
+    const local = new LocalFiles(async () => 7);
+    for (const content of [
+      '项目,数量\n"验收,12',
+      '项目,"数量"备注',
+      '验"收,12',
+    ]) {
+      await writeFile(input, content);
+      const [scope] = await local.select(
+        { ...session, kind: "files" },
+        async () => [input],
+      );
+      await assert.rejects(
+        local.createArtifact(
+          { ...session, ids: [scope!.id], instruction: "整理验收" },
+          async () => output,
+          async () => assert.fail("malformed CSV must not reach the model"),
+          publishFixture,
+          undefined,
+          "pptx",
+        ),
+        { message: "LOCAL_PPTX_INVALID_CSV", fileName: name },
+      );
+      assert.equal(await readFile(input, "utf8"), content);
+      await assert.rejects(access(output), { code: "ENOENT" });
+    }
+  });
+});
+
+test("PPTX reads valid CSV without changing quotes, multiline cells or rows", async () => {
+  await fixture(async (_textFile, dir) => {
+    const name = "验收.csv";
+    const input = join(dir, name);
+    const content =
+      '项目,备注,\r\n"现场,验收","原话：""通过""\n复核",\r\n普通行,,\n';
+    await writeFile(input, content);
+    const local = new LocalFiles(async () => 7);
+    const [scope] = await local.select(
+      { ...session, kind: "files" },
+      async () => [input],
+    );
+    const artifact = await local.createArtifact(
+      { ...session, ids: [scope!.id], instruction: "整理验收" },
+      async () => join(dir, "验收汇报.pptx"),
+      async (text) => {
+        assert.deepEqual(JSON.parse(text), [{ name, text: content }]);
+        return Buffer.from("editable slides");
+      },
+      publishFixture,
+      undefined,
+      "pptx",
+    );
+    assert.equal(artifact?.name, "验收汇报.pptx");
+  });
+});
+
 test("portable PPTX processing saves editable content and rejects slides with charts", async (t) => {
   const platform = process.platform === "win32" ? "windows" : process.platform;
   const arch = process.arch === "x64" ? "amd64" : process.arch;

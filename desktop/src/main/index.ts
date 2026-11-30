@@ -21,7 +21,11 @@ import {
 import { desktopLocale, desktopUpdateMessage } from "../shared/locales.js";
 import { createDataPaths, type DataPaths } from "./data-paths.js";
 import { readConnection, saveConnection } from "./connection-store.js";
-import { LocalFiles, localFileExtensions } from "./local-files.js";
+import {
+  InvalidPptxCsv,
+  LocalFiles,
+  localFileExtensions,
+} from "./local-files.js";
 import {
   documentCodec,
   documentRuntime,
@@ -354,7 +358,7 @@ function registerIPC(): void {
       let runtime: Awaited<ReturnType<typeof documentRuntime>> | undefined;
       const getRuntime = async () =>
         (runtime ??= await documentRuntime(portable, format));
-      return local.createArtifact(
+      const artifact = local.createArtifact(
         request,
         async () => {
           const strings = desktopLocale(request.locale);
@@ -396,6 +400,12 @@ function registerIPC(): void {
           ).toString("utf8"),
         format,
       );
+      return artifact.catch((error: unknown) => {
+        // Electron logs rejected IPC handlers in the main process.
+        if (error instanceof InvalidPptxCsv)
+          return { invalidCsv: error.fileName };
+        throw error;
+      });
     });
   }
   ipcMain.handle(

@@ -3,8 +3,9 @@ import { useTranslation } from "react-i18next";
 import {
   askLocalMaterial,
   desktopLocalFiles,
-  type LocalArtifact,
+  type DesktopLocalFiles,
   type DocumentFormat,
+  type LocalArtifact,
   type LocalFileAction,
   type LocalFileScope,
 } from "../../../api/desktop";
@@ -54,6 +55,15 @@ export function useChatLocalFiles(
 ) {
   const { t, i18n } = useTranslation();
   const native = desktopLocalFiles();
+  const open = native?.openArtifact ?? native?.openDocx;
+  const createByFormat: Record<
+    DocumentFormat,
+    DesktopLocalFiles["createDocx"]
+  > = {
+    docx: open ? native?.createDocx : undefined,
+    xlsx: native?.openArtifact ? native.createXlsx : undefined,
+    pptx: native?.openArtifact ? native.createPptx : undefined,
+  };
   const [draftRevision, setDraftRevision] = useState(0);
   const conversationId = useMemo(() => {
     if (threadId || !native) return threadId ?? "";
@@ -94,6 +104,11 @@ export function useChatLocalFiles(
   const errorMessage = useCallback(
     (cause: unknown) => {
       const message = cause instanceof Error ? cause.message : "";
+      const csvError = "LOCAL_PPTX_INVALID_CSV:";
+      if (message.startsWith(csvError))
+        return t("localFiles.errors.LOCAL_PPTX_INVALID_CSV", {
+          name: message.slice(csvError.length),
+        });
       const code = ERROR_CODES.find((item) =>
         new RegExp(`\\b${item}\\b`).test(message),
       );
@@ -316,11 +331,7 @@ export function useChatLocalFiles(
     format: DocumentFormat,
     instruction: string,
   ) => {
-    const create = {
-      docx: native?.createDocx,
-      xlsx: native?.createXlsx,
-      pptx: native?.createPptx,
-    }[format];
+    const create = createByFormat[format];
     if (!create || pending.current || !scopes.length) return;
     const startedAt = revision.current;
     const requestIdentity = identity();
@@ -366,7 +377,6 @@ export function useChatLocalFiles(
   };
 
   const openArtifact = async (id: string) => {
-    const open = native?.openArtifact ?? native?.openDocx;
     if (!open || pending.current || !artifacts.some((file) => file.id === id))
       return;
     const startedAt = revision.current;
@@ -413,22 +423,17 @@ export function useChatLocalFiles(
           (action === "ask" || action === "docx")),
     );
   const canAsk = supports("ask");
-  const canCreateDocx = supports("docx");
-  const canCreateXlsx = supports("xlsx");
-  const canCreatePptx =
-    supports("pptx") && !!native?.createPptx && !!native.openArtifact;
+  const documentFormats = (
+    Object.keys(createByFormat) as DocumentFormat[]
+  ).filter((format) => Boolean(createByFormat[format]));
+  const creationFormats = documentFormats.filter(supports);
 
   return {
     available: !!native,
     canAsk,
-    incompatible: !canAsk && !canCreateDocx && !canCreateXlsx && !canCreatePptx,
-    docxAvailable:
-      canCreateDocx &&
-      !!native?.createDocx &&
-      !!(native.openArtifact ?? native.openDocx),
-    xlsxAvailable:
-      canCreateXlsx && !!native?.createXlsx && !!native.openArtifact,
-    pptxAvailable: canCreatePptx,
+    incompatible: !canAsk && creationFormats.length === 0,
+    documentFormats,
+    creationFormats,
     scopes,
     busy,
     error,

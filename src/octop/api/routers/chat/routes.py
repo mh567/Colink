@@ -50,6 +50,7 @@ from octop.infra.gateway.hitl.coordinator import (
 )
 from octop.infra.gateway.hitl.format import normalize_hitl_request
 from octop.infra.gateway.hitl.store import HitlApprovalExpired, HitlPendingRecord
+from octop.infra.server import OctopServer
 from octop.infra.text_assist import require_host_models, run_text_assist
 from octop.infra.utils.locale import normalize_locale, resolve_locale, resolve_request_locale
 
@@ -157,9 +158,10 @@ async def generate_local_pptx(
     body: LocalDocumentBody,
     request: Request,
     user: Any = Depends(current_user),
-    server: Any = Depends(get_server),
+    server: OctopServer = Depends(get_server),
 ) -> LocalMaterialText:
     """Accept extracted text only. The desktop validates and saves the presentation."""
+    assert server.services is not None
     return await _run_local_material(
         request,
         user,
