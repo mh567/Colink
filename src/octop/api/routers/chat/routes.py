@@ -178,6 +178,34 @@ async def generate_local_pptx(
 
 
 @private_body_router.post(
+    "/agents/{agent_id}/chat/local-pdf",
+    summary="Generate PDF text using the active enterprise model",
+)
+async def generate_local_pdf(
+    agent_id: str,
+    body: LocalDocumentBody,
+    request: Request,
+    user: Any = Depends(current_user),
+    server: OctopServer = Depends(get_server),
+) -> LocalMaterialText:
+    """Accept extracted text only. The desktop generates and saves the PDF."""
+    assert server.services is not None
+    return await _run_local_material(
+        request,
+        user,
+        generate_chat_document_text(
+            server.services,
+            require_host_models(server),
+            user,
+            instruction=body.instruction,
+            text=body.text,
+            authorize=lambda: _authorize_local_material(request, server, agent_id, body.thread_id),
+            format="pdf",
+        ),
+    )
+
+
+@private_body_router.post(
     "/agents/{agent_id}/chat/local-material",
     summary="Answer using local material and the active enterprise model",
 )

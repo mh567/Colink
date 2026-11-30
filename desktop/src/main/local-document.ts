@@ -2,7 +2,11 @@ import { spawn } from "node:child_process";
 import { lstat, realpath } from "node:fs/promises";
 import { join } from "node:path";
 import type { DocumentCreation, DocumentFormat } from "../shared/bridge.js";
-import type { ArtifactOutput, ArtifactPublisher } from "./local-files.js";
+import {
+  MAX_PDF_BYTES,
+  type ArtifactOutput,
+  type ArtifactPublisher,
+} from "./local-files.js";
 import { portableLaunch } from "./sidecar.js";
 
 const MAX_BYTES = 1024 * 1024;
@@ -23,7 +27,10 @@ export async function documentRuntime(
       return runner;
     };
     const publisher = await checkedRunner("docx");
-    const runner = format === "pptx" ? await checkedRunner("pptx") : publisher;
+    const runner =
+      format === "pptx" || format === "pdf"
+        ? await checkedRunner(format)
+        : publisher;
     return { ...launch, publisher, runner, format };
   } catch {
     throw new Error(`LOCAL_${format.toUpperCase()}_RUNTIME_MISSING`);
@@ -45,10 +52,14 @@ export async function documentCodec(
   const command =
     format === "xlsx"
       ? `xlsx-${mode}`
-      : format === "pptx" && mode === "write"
-      ? "create"
-      : mode;
+      : (format === "pptx" || format === "pdf") && mode === "write"
+        ? "create"
+        : mode;
   const runner = format === "docx" ? launch.publisher : launch.runner;
+  const maxOutput =
+    format === "pdf" && mode === "write"
+      ? Math.ceil(MAX_PDF_BYTES / 3) * 4 + 1024
+      : MAX_BYTES;
   signal.throwIfAborted();
   return new Promise((resolve, reject) => {
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(20_000)]);
@@ -62,7 +73,7 @@ export async function documentCodec(
     let length = 0;
     child.stdout.on("data", (chunk: Buffer) => {
       length += chunk.length;
-      if (length > MAX_BYTES) child.kill();
+      if (length > maxOutput) child.kill();
       else chunks.push(chunk);
     });
     let failed = false;
@@ -73,14 +84,14 @@ export async function documentCodec(
       failed = true;
     });
     child.on("close", (code) => {
-      if (failed || deadline.aborted || !length || length > MAX_BYTES) {
+      if (failed || deadline.aborted || !length || length > maxOutput) {
         reject(new Error(errorCode));
         return;
       }
       const output = Buffer.concat(chunks, length);
-      if (format === "pptx") {
+      if (format === "pptx" || format === "pdf") {
         try {
-          resolve(pptxCodecResult(output, mode, code, errorCode));
+          resolve(jsonCodecResult(output, mode, format, code, errorCode));
         } catch (error) {
           reject(error);
         }
@@ -91,13 +102,14 @@ export async function documentCodec(
   });
 }
 
-function pptxCodecResult(
+function jsonCodecResult(
   output: Buffer,
   mode: "read" | "write",
+  format: "pptx" | "pdf",
   code: number | null,
   errorCode: string,
 ): Buffer {
-  let result: { text?: string; deck?: string; error?: string };
+  let result: { text?: string; deck?: string; document?: string; error?: string };
   try {
     result = JSON.parse(output.toString("utf8"));
   } catch {
@@ -111,10 +123,23 @@ function pptxCodecResult(
     throw new Error("LOCAL_PPTX_INVALID_REPORT");
   if (result?.error === "PPTX_SOURCE_LIMIT")
     throw new Error("LOCAL_SCOPE_LIMIT");
-  const value = mode === "read" ? result?.text : result?.deck;
+  if (
+    result?.error === "PDF_RUNTIME_UNAVAILABLE" ||
+    result?.error === "PDF_FONT_MISSING"
+  )
+    throw new Error("LOCAL_PDF_RUNTIME_MISSING");
+  if (result?.error === "PDF_UNSUPPORTED_GLYPH")
+    throw new Error("LOCAL_PDF_UNSUPPORTED_GLYPH");
+  if (mode === "read" && format === "pdf" && result?.error?.endsWith("_LIMIT"))
+    throw new Error("LOCAL_PDF_SOURCE_LIMIT");
+  const document = format === "pdf" ? result?.document : result?.deck;
+  const value = mode === "read" ? result?.text : document;
   if (code !== 0 || typeof value !== "string" || !value.trim())
     throw new Error(errorCode);
-  return Buffer.from(value, mode === "read" ? "utf8" : "base64");
+  const bytes = Buffer.from(value, mode === "read" ? "utf8" : "base64");
+  if (format === "pdf" && mode === "write" && bytes.length > MAX_PDF_BYTES)
+    throw new Error(errorCode);
+  return bytes;
 }
 
 export function publishDocument(

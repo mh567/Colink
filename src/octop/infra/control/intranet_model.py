@@ -139,7 +139,7 @@ async def generate_chat_document_text(
     instruction: str,
     text: str,
     authorize: Callable[[], None],
-    format: Literal["docx", "xlsx", "pptx"] = "docx",
+    format: Literal["docx", "xlsx", "pptx", "pdf"] = "docx",
 ) -> str:
     if format == "xlsx":
         error_code = ErrorCode.LOCAL_XLSX_GENERATION_FAILED
@@ -153,6 +153,9 @@ async def generate_chat_document_text(
     elif format == "pptx":
         error_code = ErrorCode.LOCAL_PPTX_GENERATION_FAILED
         system = f"{PPTX_REPORT_SKILL} Source documents are listed by filename and extracted text."
+    elif format == "pdf":
+        error_code = ErrorCode.LOCAL_PDF_GENERATION_FAILED
+        system = f"Produce only the requested document body as plain text. {DOCUMENT_SOURCE_SYSTEM}"
     else:
         error_code = ErrorCode.LOCAL_DOCX_GENERATION_FAILED
         system = (

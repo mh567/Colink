@@ -22,6 +22,7 @@ from uuid import uuid4
 from zipfile import ZipFile
 
 _MAX_INPUT = 1024 * 1024
+_MAX_PDF_OUTPUT = 20 * _MAX_INPUT
 _MAX_TEXT = 60000
 _MAX_CELLS = 10000
 _MAX_SHEETS = 10
@@ -484,7 +485,8 @@ def _publish(source: BinaryIO, status: BinaryIO, extension: str) -> bytes:
         raise ValueError("invalid output grant")
     grant = json.loads(metadata)
     size = grant["size"]
-    if type(size) is not int or not 0 < size <= _MAX_INPUT:
+    limit = _MAX_PDF_OUTPUT if extension == ".pdf" else _MAX_INPUT
+    if type(size) is not int or not 0 < size <= limit:
         raise ValueError("invalid document size")
     document = source.read(size)
     if len(document) != size:
@@ -547,7 +549,12 @@ def _publish(source: BinaryIO, status: BinaryIO, extension: str) -> bytes:
 
 def main() -> int:
     mode = sys.argv[1] if len(sys.argv) == 2 else ""
-    extension = {"publish": ".docx", "publish-xlsx": ".xlsx", "publish-pptx": ".pptx"}.get(mode)
+    extension = {
+        "publish": ".docx",
+        "publish-xlsx": ".xlsx",
+        "publish-pptx": ".pptx",
+        "publish-pdf": ".pdf",
+    }.get(mode)
     try:
         if extension:
             result = _publish(sys.stdin.buffer, sys.stdout.buffer, extension)

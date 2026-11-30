@@ -27,6 +27,8 @@ contextBridge.exposeInMainWorld("colinkDesktop", {
         throw new Error(`LOCAL_PPTX_INVALID_CSV:${result.invalidCsv}`);
       return result;
     },
+    createPdf: (request: DocumentCreation) =>
+      ipcRenderer.invoke("colink:local-create-pdf", request),
     openArtifact: (request: ScopeSession & { id: string }) =>
       ipcRenderer.invoke("colink:local-open-docx", request),
     openDocx: (request: ScopeSession & { id: string }) =>

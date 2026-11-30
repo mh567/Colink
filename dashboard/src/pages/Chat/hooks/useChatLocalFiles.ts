@@ -47,6 +47,14 @@ const ERROR_CODES = [
   "LOCAL_PPTX_INVALID_REPORT",
   "LOCAL_PPTX_RUNTIME_MISSING",
   "LOCAL_PPTX_GENERATION_FAILED",
+  "LOCAL_PDF_EXISTS",
+  "LOCAL_PDF_SAVE_FAILED",
+  "LOCAL_PDF_OPEN_FAILED",
+  "LOCAL_PDF_INVALID_FILE",
+  "LOCAL_PDF_SOURCE_LIMIT",
+  "LOCAL_PDF_RUNTIME_MISSING",
+  "LOCAL_PDF_UNSUPPORTED_GLYPH",
+  "LOCAL_PDF_GENERATION_FAILED",
 ] as const;
 
 export function useChatLocalFiles(
@@ -63,6 +71,7 @@ export function useChatLocalFiles(
     docx: open ? native?.createDocx : undefined,
     xlsx: native?.openArtifact ? native.createXlsx : undefined,
     pptx: native?.openArtifact ? native.createPptx : undefined,
+    pdf: native?.openArtifact ? native.createPdf : undefined,
   };
   const [draftRevision, setDraftRevision] = useState(0);
   const conversationId = useMemo(() => {

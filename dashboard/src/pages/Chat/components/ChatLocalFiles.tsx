@@ -12,6 +12,7 @@ const documentIcons = {
   docx: FileText,
   xlsx: FileSpreadsheet,
   pptx: Presentation,
+  pdf: FileText,
 } satisfies Record<DocumentFormat, typeof FileText>;
 
 export default function ChatLocalFiles({
