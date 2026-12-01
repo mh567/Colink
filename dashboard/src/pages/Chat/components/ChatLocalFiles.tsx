@@ -13,6 +13,7 @@ const documentIcons = {
   xlsx: FileSpreadsheet,
   pptx: Presentation,
   pdf: FileText,
+  ocr: FileText,
 } satisfies Record<DocumentFormat, typeof FileText>;
 
 export default function ChatLocalFiles({
@@ -25,6 +26,8 @@ export default function ChatLocalFiles({
   onCreate,
   onOpenArtifact,
   creationDisabled,
+  instructionValid,
+  ocrOnly,
   artifacts,
   artifactStatus,
   artifactFormat,
@@ -38,11 +41,14 @@ export default function ChatLocalFiles({
   onCreate: (format: DocumentFormat) => void;
   onOpenArtifact: (id: string) => void;
   creationDisabled: boolean;
+  instructionValid: boolean;
+  ocrOnly: boolean;
   artifacts: LocalArtifact[];
   artifactFormat: DocumentFormat;
   artifactStatus: "working" | "cancelling" | "cancelled" | "saved" | null;
 }) {
   const { t } = useTranslation();
+  const offersOcr = creationFormats.includes("ocr");
   if (!scopes.length && !busy && !error && !artifacts.length && !artifactStatus)
     return null;
   return (
@@ -74,33 +80,40 @@ export default function ChatLocalFiles({
           </ul>
           <p>
             {t(
-              "localFiles.scopeHint",
-              "Originals stay on this computer. Only the needed text goes to the enterprise model.",
+              ocrOnly || offersOcr
+                ? "localFiles.ocrHint"
+                : "localFiles.scopeHint",
             )}
           </p>
           {creationFormats.includes("xlsx") && (
             <p>{t("localFiles.visibleSheets")}</p>
           )}
+          {offersOcr && creationFormats.includes("pdf") && (
+            <p>{t("localFiles.pdfModelHint")}</p>
+          )}
           {!busy &&
             creationFormats.map((format) => {
               const Icon = documentIcons[format];
+              const needsInstruction = format !== "ocr" && !instructionValid;
               return (
                 <Tooltip
                   key={format}
                   title={
-                    creationDisabled ? t("localFiles.documentInstruction") : ""
+                    needsInstruction ? t("localFiles.documentInstruction") : ""
                   }
                 >
                   <span>
                     <Button
                       size="small"
                       icon={<Icon size={14} />}
-                      disabled={creationDisabled}
+                      disabled={creationDisabled || needsInstruction}
                       onClick={() => onCreate(format)}
                     >
-                      {t("localFiles.createArtifact", {
-                        format: format.toUpperCase(),
-                      })}
+                      {format === "ocr"
+                        ? t("localFiles.recognizePdf")
+                        : t("localFiles.createArtifact", {
+                            format: format.toUpperCase(),
+                          })}
                     </Button>
                   </span>
                 </Tooltip>
@@ -111,7 +124,8 @@ export default function ChatLocalFiles({
       {artifactStatus && (
         <p role="status">
           {t(`localFiles.artifactStatus.${artifactStatus}`, {
-            format: artifactFormat.toUpperCase(),
+            format:
+              artifactFormat === "ocr" ? "TXT" : artifactFormat.toUpperCase(),
           })}
         </p>
       )}

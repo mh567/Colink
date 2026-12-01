@@ -21,8 +21,12 @@ export interface ScopeConsumption extends ScopeSession {
   ids: string[];
 }
 
-export type DocumentFormat = "docx" | "xlsx" | "pptx" | "pdf";
+export type DocumentFormat = "docx" | "xlsx" | "pptx" | "pdf" | "ocr";
 export type LocalFileAction = "ask" | DocumentFormat;
+
+export function artifactExtension(format: DocumentFormat): string {
+  return format === "ocr" ? "txt" : format;
+}
 
 export interface DocumentCreation extends ScopeConsumption {
   instruction: string;
@@ -48,6 +52,7 @@ export const CHANNELS = {
   createXlsx: "colink:local-create-xlsx",
   createPptx: "colink:local-create-pptx",
   createPdf: "colink:local-create-pdf",
+  recognizePdf: "colink:local-recognize-pdf",
   openDocx: "colink:local-open-docx",
   connect: "colink:connect",
   setup: "colink:setup",

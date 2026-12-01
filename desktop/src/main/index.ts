@@ -12,6 +12,7 @@ import {
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
+  artifactExtension,
   CHANNELS,
   type DocumentCreation,
   type ScopeConsumption,
@@ -30,6 +31,7 @@ import {
   documentCodec,
   documentRuntime,
   publishDocument,
+  recognizePdf,
   requestDocumentText,
 } from "./local-document.js";
 import {
@@ -414,6 +416,20 @@ function registerIPC(): void {
       });
     });
   }
+  ipcMain.handle(CHANNELS.recognizePdf, (event, request: ScopeConsumption) => {
+    sender(event);
+    return recognizePdf(local, portableRoot(), request, async () => {
+      const strings = desktopLocale(request.locale);
+      const extension = artifactExtension("ocr");
+      const result = await dialog.showSaveDialog(window!, {
+        title: strings.saveOcr,
+        defaultPath: strings.ocrName,
+        filters: [{ name: extension.toUpperCase(), extensions: [extension] }],
+        properties: ["dontAddToRecent"],
+      });
+      return result.canceled ? undefined : result.filePath;
+    });
+  });
   ipcMain.handle(
     CHANNELS.openDocx,
     (event, request: ScopeSession & { id: string }) => {

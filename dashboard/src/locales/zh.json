@@ -7722,6 +7722,7 @@
       "OCR_MODELS_MISSING": "离线识别模型缺失，请重新安装完整客户端。",
       "OCR_DEPS_MISSING": "离线识别组件缺失，请重新安装完整客户端。",
       "OCR_PARSE_FAILED": "PDF 解析失败，请检查文件是否损坏或加密。",
+      "OCR_ENCRYPTED_PDF": "PDF 已加密，请选择未加密的副本。",
       "OCR_PAGE_LIMIT": "PDF 页数须为 1 至 20 页，请检查或拆分文件。",
       "OCR_PAGE_SIZE": "PDF 页面尺寸过大，请缩小页面后重试。",
       "OCR_PAGE_EMPTY": "有页面未识别出文字，请检查扫描清晰度和内容。",
@@ -7799,6 +7800,10 @@
     "unsupportedMedia": "使用本机资料提问前，请先移除音视频附件。",
     "answerTitle": "内网模型回复",
     "createArtifact": "生成 {{format}}",
+    "recognizePdf": "识别扫描 PDF",
+    "ocrHint": "扫描 PDF 和识别结果都保留在本机。",
+    "pdfModelHint": "生成文字 PDF 时，内网模型只接收所需文字。",
+    "selectOneScan": "请选择一个扫描 PDF。",
     "visibleSheets": "生成 XLSX 时只读取可见工作表。需要使用隐藏表时，请先将它设为可见并保存工作簿。",
     "mixedFormats": "所选文件没有共同支持的操作，请分开使用。",
     "documentInstruction": "请在输入框填写不超过 8,000 字的生成要求。",
@@ -7852,7 +7857,17 @@
       "LOCAL_PDF_SOURCE_LIMIT": "所选 PDF 超出读取上限，请选择更小的 PDF 或拆分后重试。",
       "LOCAL_PDF_RUNTIME_MISSING": "缺少 PDF 所需的运行环境，请安装完整客户端。",
       "LOCAL_PDF_UNSUPPORTED_GLYPH": "结果含有 PDF 字体无法显示的字符，请调整生成要求后重试。",
-      "LOCAL_PDF_GENERATION_FAILED": "无法生成 PDF，请检查企业内网模型或调整生成要求后重试。"
+      "LOCAL_PDF_GENERATION_FAILED": "无法生成 PDF，请检查企业内网模型或调整生成要求后重试。",
+      "LOCAL_OCR_EXISTS": "目标文件已存在，请选择新文件名。",
+      "LOCAL_OCR_SAVE_FAILED": "无法保存识别结果，请检查保存位置。",
+      "LOCAL_OCR_OPEN_FAILED": "无法打开识别结果，请检查文件和文本编辑器。",
+      "LOCAL_OCR_INVALID_FILE": "无法读取扫描 PDF，请检查文件是否损坏。",
+      "LOCAL_OCR_ENCRYPTED_FILE": "PDF 已加密，请选择未加密的副本。",
+      "LOCAL_OCR_RUNTIME_MISSING": "离线识别资源不可用，请检查当前桌面安装包是否支持扫描识别。",
+      "LOCAL_OCR_SOURCE_LIMIT": "PDF 超出识别限制，请缩小或拆分文件后重试。",
+      "LOCAL_OCR_NO_TEXT": "至少一页没有可识别的文字，请检查扫描件后重试。",
+      "LOCAL_OCR_RECOGNITION_FAILED": "文字识别失败，请检查扫描清晰度后重试。",
+      "LOCAL_OCR_TIMEOUT": "识别超时，请拆分 PDF 后重试。"
     }
   }
 }

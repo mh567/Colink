@@ -1,6 +1,6 @@
 import { applyRenewedAccessToken } from "./request";
 
-export type DocumentFormat = "docx" | "xlsx" | "pptx" | "pdf";
+export type DocumentFormat = "docx" | "xlsx" | "pptx" | "pdf" | "ocr";
 export type LocalFileAction = "ask" | DocumentFormat;
 
 export interface LocalFileScope {
@@ -40,6 +40,9 @@ export interface DesktopLocalFiles {
   createXlsx?: DesktopLocalFiles["createDocx"];
   createPptx?: DesktopLocalFiles["createDocx"];
   createPdf?: DesktopLocalFiles["createDocx"];
+  recognizePdf?(
+    request: LocalFileIdentity & { ids: string[] },
+  ): Promise<LocalArtifact | null>;
   openArtifact?(request: LocalFileIdentity & { id: string }): Promise<void>;
   openDocx?(request: LocalFileIdentity & { id: string }): Promise<void>;
 }

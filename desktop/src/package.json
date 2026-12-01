@@ -3,6 +3,7 @@
   "version": "1.0.3-beta.3",
   "private": true,
   "description": "Colink enterprise desktop",
+  "homepage": "https://github.com/mh567/Colink",
   "author": "Colink contributors",
   "license": "MIT",
   "main": "out/main/index.js",

@@ -10,16 +10,17 @@ import {
   relative,
   sep,
 } from "node:path";
-import type {
-  DocumentCreation,
-  DocumentFormat,
-  LocalContext,
-  LocalArtifact,
-  LocalFileAction,
-  LocalScope,
-  ScopeConsumption,
-  ScopeSelection,
-  ScopeSession,
+import {
+  artifactExtension,
+  type DocumentCreation,
+  type DocumentFormat,
+  type LocalContext,
+  type LocalArtifact,
+  type LocalFileAction,
+  type LocalScope,
+  type ScopeConsumption,
+  type ScopeSelection,
+  type ScopeSession,
 } from "../shared/bridge.js";
 
 type Scope = LocalScope & { device: number; inode: number };
@@ -51,7 +52,7 @@ const MAX_FILES = 20;
 const MAX_BYTES = 1024 * 1024;
 export const MAX_PDF_BYTES = 20 * MAX_BYTES;
 const MAX_CHARACTERS = 60_000;
-const LOCAL_FILE_ERROR = /^LOCAL_(SCOPE|DOCX|XLSX|PPTX|PDF)_[A-Z_]+$/;
+const LOCAL_FILE_ERROR = /^LOCAL_(SCOPE|DOCX|XLSX|PPTX|PDF|OCR)_[A-Z_]+$/;
 const FILE_ACTIONS: Readonly<
   Partial<Record<string, readonly LocalFileAction[]>>
 > = {
@@ -61,7 +62,7 @@ const FILE_ACTIONS: Readonly<
   ".docx": ["docx", "pptx"],
   ".xlsx": ["xlsx"],
   ".pptx": ["pptx"],
-  ".pdf": ["pdf"],
+  ".pdf": ["pdf", "ocr"],
 };
 
 export const localFileExtensions = Object.keys(FILE_ACTIONS).map((ext) =>
@@ -77,8 +78,10 @@ function fail(code: string): never {
 }
 
 function checkSourceSize(size: number, format?: DocumentFormat): void {
-  if (size > (format === "pdf" ? MAX_PDF_BYTES : MAX_BYTES))
-    fail(format === "pdf" ? "LOCAL_PDF_SOURCE_LIMIT" : "LOCAL_SCOPE_LIMIT");
+  if (format === "pdf" || format === "ocr") {
+    if (size > MAX_PDF_BYTES)
+      fail(`LOCAL_${format.toUpperCase()}_SOURCE_LIMIT`);
+  } else if (size > MAX_BYTES) fail("LOCAL_SCOPE_LIMIT");
 }
 
 function validateSession(session: ScopeSession): void {
@@ -117,7 +120,7 @@ function outputSelection(path: string, format: DocumentFormat): ArtifactOutput {
   const name = basename(path);
   if (
     !isAbsolute(path) ||
-    extname(name).toLowerCase() !== `.${format}` ||
+    extname(name).toLowerCase() !== `.${artifactExtension(format)}` ||
     /[:\\]/.test(name)
   )
     fail("LOCAL_SCOPE_UNSAFE_PATH");
@@ -138,7 +141,7 @@ export class LocalFiles {
   private scopes = new Map<string, Scope>();
   private artifacts = new Map<
     string,
-    { path: string; stat: FileIdentity; binding: string }
+    { path: string; stat: FileIdentity; binding: string; format: DocumentFormat }
   >();
   private artifactGeneration = 0;
   private userId: number | undefined;
@@ -312,8 +315,8 @@ export class LocalFiles {
   }
 
   async createArtifact(
-    request: DocumentCreation,
-    pick: () => Promise<string | undefined>,
+    request: ScopeConsumption & Partial<Pick<DocumentCreation, "instruction">>,
+    pick: (signal: AbortSignal) => Promise<string | undefined>,
     generate: (text: string, signal: AbortSignal) => Promise<Buffer>,
     publish: ArtifactPublisher,
     decode?: (
@@ -325,9 +328,10 @@ export class LocalFiles {
   ): Promise<LocalArtifact | null> {
     if (
       !request ||
-      typeof request.instruction !== "string" ||
-      !request.instruction.trim() ||
-      request.instruction.length > 8000 ||
+      (format !== "ocr" &&
+        (typeof request.instruction !== "string" ||
+          !request.instruction.trim() ||
+          request.instruction.length > 8000)) ||
       this.creation
     )
       fail("LOCAL_SCOPE_INVALID");
@@ -338,7 +342,11 @@ export class LocalFiles {
     this.creation = controller;
     try {
       const scopes = await this.takeScopes(request, generation);
-      const path = await pick();
+      if (format === "ocr" &&
+          (scopes.length !== 1 || scopes[0]?.kind !== "file" ||
+            !fileActions(scopes[0].path).includes("ocr")))
+        fail("LOCAL_SCOPE_UNSUPPORTED_FILE");
+      const path = await pick(controller.signal);
       this.active(generation);
       if (!path) return null;
       const output = outputSelection(path, format);
@@ -381,6 +389,7 @@ export class LocalFiles {
         path: output.path,
         stat,
         binding: authorizedBinding,
+        format,
       });
       return { id, name: basename(output.path) };
     } catch (error) {
@@ -417,9 +426,7 @@ export class LocalFiles {
     this.active(generation);
     const result = this.artifacts.get(request.id);
     if (result?.binding !== binding) fail("LOCAL_SCOPE_REVOKED");
-    const errorCode = `LOCAL_${extname(result.path)
-      .slice(1)
-      .toUpperCase()}_OPEN_FAILED`;
+    const errorCode = `LOCAL_${result.format.toUpperCase()}_OPEN_FAILED`;
     try {
       const file = lstatSync(result.path, { bigint: true });
       if (
@@ -528,7 +535,10 @@ export class LocalFiles {
           const extension = extname(file.path).toLowerCase();
           const sourceFormat =
             format === "pptx" && extension === ".docx" ? "docx" : format;
-          if (decode && sourceFormat && extension === `.${sourceFormat}`) {
+          if (
+            decode && sourceFormat &&
+            extension === (sourceFormat === "ocr" ? ".pdf" : `.${sourceFormat}`)
+          ) {
             this.active(generation);
             content = await decode(bytes.subarray(0, offset), sourceFormat);
           } else {

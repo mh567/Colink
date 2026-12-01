@@ -16,7 +16,7 @@ import {
   vi,
 } from "vitest";
 import { App } from "antd";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { initReactI18next } from "react-i18next";
 import type { ComponentProps } from "react";
 import i18n from "../../../i18n";
@@ -29,8 +29,52 @@ import {
   setAuthToken,
 } from "../../../api/request";
 import ChatInput from "./ChatInput";
+import ChatPage from "..";
+import type { OctopAgent } from "../../../context/AgentContext";
 
 vi.unmock("react-i18next");
+vi.mock("../../../components/PdfDocumentPreview", () => ({
+  default: () => null,
+  PdfViewerSkeleton: () => null,
+}));
+
+const testAgents = vi.hoisted(() => [] as OctopAgent[]);
+
+const agent = {
+  id: 1,
+  agent_id: "agent-1",
+  name: "Local expert",
+  description: null,
+  persona_mbti: null,
+  default_model: null,
+  system_prompt: null,
+  template_name: null,
+  state: "failed",
+  last_error: "octop:agent_errors.no_models_configured",
+  icon: null,
+  icon_name: null,
+  icon_url: null,
+  color: null,
+  config: {},
+} satisfies OctopAgent;
+
+vi.mock("../../../context/AgentContext", async (importOriginal) => {
+  const actual = await importOriginal<
+    typeof import("../../../context/AgentContext")
+  >();
+  const value = {
+    activeAgentId: "agent-1",
+    get activeAgent() {
+      return testAgents[0] ?? null;
+    },
+    agents: testAgents,
+    loading: false,
+    error: null,
+    setActiveAgent: vi.fn(),
+    refresh: vi.fn().mockResolvedValue(undefined),
+  };
+  return { ...actual, useAgent: () => value };
+});
 
 const scope = {
   id: "scope-1",
@@ -164,6 +208,11 @@ beforeEach(() => {
     "fetch",
     vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
+      if (
+        url.endsWith("/api/plugins") ||
+        url.endsWith("/api/connector-instances")
+      )
+        return Response.json([]);
       if (url.endsWith("/chat/local-material") && init?.method === "POST")
         return localQuestion(JSON.parse(String(init.body)), init, url);
       if (url.endsWith("/upload") && init?.method === "POST")
@@ -208,6 +257,98 @@ it("creates and opens a DOCX from the composer without posting a normal chat tur
   expect(screen.queryByText(scope.path)).not.toBeInTheDocument();
   expect(onSend).not.toHaveBeenCalled();
 });
+
+it("offers scan recognition on the chat page when the expert cannot start without a model", async () => {
+  const recognizePdf = vi.fn().mockResolvedValue({
+    id: "scan-1",
+    name: "Recognized text.txt",
+  });
+  window.colinkDesktop = {
+    localFiles: {
+      ...native,
+      recognizePdf,
+      openArtifact: vi.fn().mockResolvedValue(undefined),
+    },
+  };
+  const path = "/selected/scan.pdf";
+  native.select.mockResolvedValueOnce([
+    { ...scope, path, name: "scan.pdf", actions: ["pdf", "ocr"] },
+  ]);
+  testAgents.push(agent);
+  try {
+    render(
+      <MemoryRouter initialEntries={["/chat/agent-1"]}>
+        <App>
+          <Routes>
+            <Route path="/chat/:agentId" element={<ChatPage />} />
+          </Routes>
+        </App>
+      </MemoryRouter>,
+    );
+    const localPicker = await screen.findByRole("button", {
+      name: "Use on this computer",
+    });
+    expect(localPicker).toBeEnabled();
+    expect(screen.getByRole("textbox")).toBeDisabled();
+    await selectLocalFile(path);
+    fireEvent.click(
+      screen.getByRole("button", { name: "Recognize scanned PDF" }),
+    );
+    expect(
+      await screen.findByRole("button", { name: "Open Recognized text.txt" }),
+    ).toBeInTheDocument();
+  } finally {
+    testAgents.pop();
+  }
+});
+
+it.each([false, true])(
+  "recognizes a scan without a chat turn (model unavailable: %s)",
+  async (modelUnavailable) => {
+    const recognizePdf = vi
+      .fn()
+      .mockResolvedValue({ id: "scan-1", name: "识别结果.txt" });
+    const openArtifact = vi.fn().mockResolvedValue(undefined);
+    const onSend = vi.fn();
+    const path = "/采购/扫描件.pdf";
+    const localFiles = {
+      ...native,
+      createPdf: vi.fn(),
+      recognizePdf,
+      openArtifact,
+    };
+    window.colinkDesktop = { localFiles };
+    native.select.mockResolvedValueOnce([
+      { ...scope, path, name: "扫描件.pdf", actions: ["pdf", "ocr"] },
+    ]);
+    render(
+      composer({ onSend, disabled: modelUnavailable, allowLocalOcr: true }),
+    );
+    await selectLocalFile(path);
+    const modelHint = screen.queryByText(
+      "Generating a text PDF sends only the necessary text to the enterprise model.",
+    );
+    if (modelUnavailable) expect(modelHint).not.toBeInTheDocument();
+    else expect(modelHint).toBeInTheDocument();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Recognize scanned PDF" }),
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Open 识别结果.txt" }),
+    );
+    expect(recognizePdf).toHaveBeenCalledWith({
+      accessToken: "session-token",
+      agentId: "agent-1",
+      conversationId: "thread-1",
+      locale: "en",
+      ids: ["scope-1"],
+    });
+    expect(openArtifact).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "scan-1" }),
+    );
+    expect(onSend).not.toHaveBeenCalled();
+  },
+);
 
 it.each([
   { format: "xlsx", method: "createXlsx" },
