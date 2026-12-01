@@ -209,6 +209,44 @@ it("creates and opens a DOCX from the composer without posting a normal chat tur
   expect(onSend).not.toHaveBeenCalled();
 });
 
+it.each([false, true])(
+  "recognizes a scan without a chat turn (model unavailable: %s)",
+  async (modelUnavailable) => {
+    const recognizePdf = vi
+      .fn()
+      .mockResolvedValue({ id: "scan-1", name: "识别结果.txt" });
+    const openArtifact = vi.fn().mockResolvedValue(undefined);
+    const onSend = vi.fn();
+    const path = "/采购/扫描件.pdf";
+    const localFiles = { ...native, recognizePdf, openArtifact };
+    window.colinkDesktop = { localFiles };
+    native.select.mockResolvedValueOnce([
+      { ...scope, path, name: "扫描件.pdf", actions: ["pdf", "ocr"] },
+    ]);
+    render(
+      composer({ onSend, disabled: modelUnavailable, allowLocalOcr: true }),
+    );
+    await selectLocalFile(path);
+    fireEvent.click(
+      screen.getByRole("button", { name: "Recognize scanned PDF" }),
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Open 识别结果.txt" }),
+    );
+    expect(recognizePdf).toHaveBeenCalledWith({
+      accessToken: "session-token",
+      agentId: "agent-1",
+      conversationId: "thread-1",
+      locale: "en",
+      ids: ["scope-1"],
+    });
+    expect(openArtifact).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "scan-1" }),
+    );
+    expect(onSend).not.toHaveBeenCalled();
+  },
+);
+
 it.each([
   { format: "xlsx", method: "createXlsx" },
   { format: "pptx", method: "createPptx" },

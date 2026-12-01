@@ -38,15 +38,20 @@ def extract(data: bytes, models: Path) -> str:
             raise OcrError("OCR_MODELS_MISSING")
     try:
         import pypdfium2 as pdfium
+        import pypdfium2.raw as pdfium_raw
         from rapidocr import RapidOCR
     except ImportError as exc:
         raise OcrError("OCR_DEPS_MISSING") from exc
 
     try:
         document = pdfium.PdfDocument(data)
-    except Exception as exc:
+    except pdfium.PdfiumError as exc:
+        if exc.err_code in (pdfium_raw.FPDF_ERR_PASSWORD, pdfium_raw.FPDF_ERR_SECURITY):
+            raise OcrError("OCR_ENCRYPTED_PDF") from exc
         raise OcrError("OCR_PARSE_FAILED") from exc
     try:
+        if pdfium_raw.FPDF_GetSecurityHandlerRevision(document) != -1:
+            raise OcrError("OCR_ENCRYPTED_PDF")
         if not 1 <= len(document) <= PAGE_LIMIT:
             raise OcrError("OCR_PAGE_LIMIT")
         params = {f"{kind}.model_path": str(models / name) for kind, name in MODELS.items()}

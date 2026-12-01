@@ -21,6 +21,7 @@ import {
   documentCodec,
   documentRuntime,
   publishDocument,
+  recognizePdf,
 } from "./local-document.js";
 import { LocalFiles, type ArtifactPublisher } from "./local-files.js";
 
@@ -383,6 +384,107 @@ async function testPortableRoot(t: TestContext) {
   return portable;
 }
 
+test("a selected PDF offers local scan recognition without making it chat input", async () =>
+  fixture(async (_file, dir) => {
+    const path = join(dir, "扫描件.pdf");
+    await writeFile(path, "%PDF-1.7\n");
+    const local = new LocalFiles(async () => 7);
+    const [scope] = await local.select(
+      { ...session, kind: "files" },
+      async () => [path],
+    );
+    assert.ok(scope?.actions?.includes("ocr"));
+    await assert.rejects(
+      local.consume({ ...session, ids: [scope.id] }),
+      /LOCAL_SCOPE_UNSUPPORTED_FILE/,
+    );
+  }));
+
+test("portable OCR saves both pages of the scan as a conversation artifact", async (t) => {
+  const portable = await testPortableRoot(t);
+  if (!portable) return;
+  if (
+    !["darwin-arm64", "linux-arm64", "linux-x64", "win32-x64"].includes(
+      `${process.platform}-${process.arch}`,
+    )
+  ) {
+    t.skip("portable OCR is not shipped for this platform");
+    return;
+  }
+  const original = await readFile(
+    join(__dirname, "../../../../tests/fixtures/ocr/scanned.pdf"),
+  );
+  const runtime = await documentRuntime(portable, "ocr");
+  const emptyPdf = (encrypted: boolean) =>
+    execFileSync(runtime.executable, ["-I", "-B", "-c", `
+import io, sys
+sys.path.insert(0, "packages")
+from pypdf import PdfWriter
+pdf = PdfWriter()
+pdf.add_blank_page(width=300, height=300)
+if sys.argv[1] == "encrypted":
+    pdf.encrypt("test-password")
+buffer = io.BytesIO()
+pdf.write(buffer)
+sys.stdout.buffer.write(buffer.getvalue())
+`, encrypted ? "encrypted" : "blank"], {
+      cwd: runtime.cwd,
+      timeout: 15_000,
+      windowsHide: true,
+    });
+  await fixture(async (_file, dir) => {
+    const source = join(dir, "扫描件.pdf");
+    const output = join(dir, "识别结果.txt");
+    await writeFile(source, original);
+    const local = new LocalFiles(async () => 7);
+    const select = async (path = source) => {
+      const [scope] = await local.select(
+        { ...session, kind: "files" },
+        async () => [path],
+      );
+      return { ...session, ids: [scope!.id] };
+    };
+    const run = async (path = source) =>
+      recognizePdf(local, portable, await select(path), async () => output);
+
+    const damaged = join(dir, "损坏.pdf");
+    await writeFile(damaged, "%PDF-1.7\ntruncated");
+    await assert.rejects(run(damaged), /LOCAL_OCR_INVALID_FILE/);
+    const encrypted = join(dir, "加密.pdf");
+    await writeFile(encrypted, emptyPdf(true));
+    await assert.rejects(run(encrypted), /LOCAL_OCR_ENCRYPTED_FILE/);
+    const blank = join(dir, "空白.pdf");
+    await writeFile(blank, emptyPdf(false));
+    await assert.rejects(run(blank), /LOCAL_OCR_NO_TEXT/);
+    await assert.rejects(
+      recognizePdf(local, dir, await select(), async () => output),
+      /LOCAL_OCR_RUNTIME_MISSING/,
+    );
+    await assert.rejects(readFile(output), { code: "ENOENT" });
+
+    const artifact = await run();
+    assert.equal(artifact?.name, "识别结果.txt");
+    const text = await readFile(output, "utf8");
+    for (const field of [
+      "采购会议记录",
+      "CL2026",
+      "12500",
+      "张三",
+      "2026年11月20日",
+    ]) {
+      assert.ok(text.includes(field), field);
+    }
+    assert.match(text, /^--- 第 1 页 ---\n[\s\S]+\n--- 第 2 页 ---\n/);
+    await local.openArtifact({ ...session, id: artifact!.id }, async (path) => {
+      assert.equal(path, output);
+      return "";
+    });
+    await assert.rejects(run(), /LOCAL_OCR_EXISTS/);
+    assert.deepEqual(await readFile(source), original);
+    assert.equal(await readFile(output, "utf8"), text);
+  });
+});
+
 test("portable PPTX processing saves editable content and rejects slides with charts", async (t) => {
   const portable = await testPortableRoot(t);
   if (!portable) return;
@@ -572,7 +674,7 @@ sys.stdout.buffer.write(output.getvalue())
       const scopes = await local.select({ ...session, kind: "files" }, async () => [
         path,
       ]);
-      assert.deepEqual(scopes[0]?.actions, ["pdf"]);
+      assert.deepEqual(scopes[0]?.actions, ["pdf", "ocr"]);
       return [scopes[0]!.id];
     };
 

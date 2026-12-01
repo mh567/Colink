@@ -1,11 +1,16 @@
 import { spawn } from "node:child_process";
 import { lstat, realpath } from "node:fs/promises";
 import { join } from "node:path";
-import type { DocumentCreation, DocumentFormat } from "../shared/bridge.js";
+import type {
+  DocumentCreation,
+  DocumentFormat,
+  ScopeConsumption,
+} from "../shared/bridge.js";
 import {
   MAX_PDF_BYTES,
   type ArtifactOutput,
   type ArtifactPublisher,
+  type LocalFiles,
 } from "./local-files.js";
 import { portableLaunch } from "./sidecar.js";
 
@@ -28,7 +33,7 @@ export async function documentRuntime(
     };
     const publisher = await checkedRunner("docx");
     const runner =
-      format === "pptx" || format === "pdf"
+      format === "pptx" || format === "pdf" || format === "ocr"
         ? await checkedRunner(format)
         : publisher;
     return { ...launch, publisher, runner, format };
@@ -48,7 +53,11 @@ export async function documentCodec(
 ): Promise<Buffer> {
   const prefix = `LOCAL_${format.toUpperCase()}`;
   const errorCode =
-    mode === "read" ? `${prefix}_INVALID_FILE` : `${prefix}_GENERATION_FAILED`;
+    format === "ocr"
+      ? "LOCAL_OCR_RECOGNITION_FAILED"
+      : mode === "read"
+        ? `${prefix}_INVALID_FILE`
+        : `${prefix}_GENERATION_FAILED`;
   const command =
     format === "xlsx"
       ? `xlsx-${mode}`
@@ -62,8 +71,10 @@ export async function documentCodec(
       : MAX_BYTES;
   signal.throwIfAborted();
   return new Promise((resolve, reject) => {
-    const deadline = AbortSignal.any([signal, AbortSignal.timeout(20_000)]);
-    const child = spawn(launch.executable, ["-I", "-B", runner, command], {
+    const timeout = AbortSignal.timeout(format === "ocr" ? 120_000 : 20_000);
+    const deadline = AbortSignal.any([signal, timeout]);
+    const args = format === "ocr" ? [] : [command];
+    const child = spawn(launch.executable, ["-I", "-B", runner, ...args], {
       cwd: launch.cwd,
       signal: deadline,
       windowsHide: true,
@@ -84,12 +95,16 @@ export async function documentCodec(
       failed = true;
     });
     child.on("close", (code) => {
+      if (format === "ocr" && timeout.aborted && !signal.aborted) {
+        reject(new Error("LOCAL_OCR_TIMEOUT"));
+        return;
+      }
       if (failed || deadline.aborted || !length || length > maxOutput) {
         reject(new Error(errorCode));
         return;
       }
       const output = Buffer.concat(chunks, length);
-      if (format === "pptx" || format === "pdf") {
+      if (format === "pptx" || format === "pdf" || format === "ocr") {
         try {
           resolve(jsonCodecResult(output, mode, format, code, errorCode));
         } catch (error) {
@@ -105,7 +120,7 @@ export async function documentCodec(
 function jsonCodecResult(
   output: Buffer,
   mode: "read" | "write",
-  format: "pptx" | "pdf",
+  format: "pptx" | "pdf" | "ocr",
   code: number | null,
   errorCode: string,
 ): Buffer {
@@ -114,6 +129,25 @@ function jsonCodecResult(
     result = JSON.parse(output.toString("utf8"));
   } catch {
     throw new Error(errorCode);
+  }
+  if (format === "ocr") {
+    switch (result?.error) {
+      case "OCR_INVALID_PDF":
+      case "OCR_PARSE_FAILED":
+        throw new Error("LOCAL_OCR_INVALID_FILE");
+      case "OCR_ENCRYPTED_PDF":
+        throw new Error("LOCAL_OCR_ENCRYPTED_FILE");
+      case "OCR_MODELS_MISSING":
+      case "OCR_DEPS_MISSING":
+        throw new Error("LOCAL_OCR_RUNTIME_MISSING");
+      case "OCR_FILE_LIMIT":
+      case "OCR_PAGE_LIMIT":
+      case "OCR_PAGE_SIZE":
+      case "OCR_TEXT_LIMIT":
+        throw new Error("LOCAL_OCR_SOURCE_LIMIT");
+      case "OCR_PAGE_EMPTY":
+        throw new Error("LOCAL_OCR_NO_TEXT");
+    }
   }
   if (result?.error === "PPTX_RUNTIME_UNAVAILABLE")
     throw new Error("LOCAL_PPTX_RUNTIME_MISSING");
@@ -236,7 +270,7 @@ export function publishDocument(
 export async function requestDocumentText(
   server: string,
   request: DocumentCreation,
-  format: DocumentFormat,
+  format: Exclude<DocumentFormat, "ocr">,
   text: string,
   signal: AbortSignal,
   fetcher: typeof fetch,
@@ -283,4 +317,24 @@ export async function requestDocumentText(
       throw error;
   }
   throw new Error(`LOCAL_${format.toUpperCase()}_GENERATION_FAILED`);
+}
+
+export function recognizePdf(
+  local: LocalFiles,
+  portable: string,
+  request: ScopeConsumption,
+  pick: () => Promise<string | undefined>,
+) {
+  let runtime: Runtime | undefined;
+  return local.createArtifact(
+    request,
+    pick,
+    async (text) => Buffer.from(`${text}\n`, "utf8"),
+    (...args) => publishDocument(runtime!, ...args),
+    async (bytes, signal) => {
+      runtime = await documentRuntime(portable, "ocr");
+      return (await documentCodec(runtime, "read", bytes, signal)).toString("utf8");
+    },
+    "ocr",
+  );
 }

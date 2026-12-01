@@ -554,6 +554,7 @@ def main() -> int:
         "publish-xlsx": ".xlsx",
         "publish-pptx": ".pptx",
         "publish-pdf": ".pdf",
+        "publish-ocr": ".txt",
     }.get(mode)
     try:
         if extension:
@@ -568,7 +569,8 @@ def main() -> int:
     except FileExistsError:
         if not extension:
             return 2
-        code = f"LOCAL_{extension[1:].upper()}_EXISTS"
+        format_name = "OCR" if extension == ".txt" else extension[1:].upper()
+        code = f"LOCAL_{format_name}_EXISTS"
         result = json.dumps({"error": code}).encode()
     except Exception:
         # Document data and parser diagnostics never leave this process.

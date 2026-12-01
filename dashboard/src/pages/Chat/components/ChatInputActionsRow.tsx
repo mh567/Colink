@@ -249,7 +249,7 @@ export default function ChatInputActionsRow({
   localFilesAvailable = false,
   localDocumentFormats = [],
   localFilesBusy = false,
-  localFilesDisabled = false,
+  localFilesDisabled = disabled,
   onLocalFileSelect,
   onLocalFolderSelect,
   onNewChat,
@@ -1155,22 +1155,24 @@ export default function ChatInputActionsRow({
                   </span>
                 </span>
               </button>
-              <button
-                type="button"
-                role="menuitem"
-                className={styles.mobileOverflowItem}
-                onClick={() => {
-                  setLocalFilesOpen(false);
-                  onLocalFolderSelect?.();
-                }}
-              >
-                <span className={styles.mobileOverflowItemMain}>
-                  <FolderUp size={16} />
-                  <span>
-                    {t("localFiles.selectFolder", "Select local folder")}
+              {onLocalFolderSelect && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className={styles.mobileOverflowItem}
+                  onClick={() => {
+                    setLocalFilesOpen(false);
+                    onLocalFolderSelect();
+                  }}
+                >
+                  <span className={styles.mobileOverflowItemMain}>
+                    <FolderUp size={16} />
+                    <span>
+                      {t("localFiles.selectFolder", "Select local folder")}
+                    </span>
                   </span>
-                </span>
-              </button>
+                </button>
+              )}
             </div>
           }
         >
@@ -1201,8 +1203,7 @@ export default function ChatInputActionsRow({
                 !localFilesAvailable ||
                 localFilesBusy ||
                 localFilesDisabled ||
-                uploading ||
-                disabled
+                uploading
               }
               aria-label={t("localFiles.action", "Use on this computer")}
               aria-haspopup="menu"

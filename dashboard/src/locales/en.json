@@ -7722,6 +7722,7 @@
       "OCR_MODELS_MISSING": "Offline recognition models are missing. Reinstall the complete client.",
       "OCR_DEPS_MISSING": "Offline recognition components are missing. Reinstall the complete client.",
       "OCR_PARSE_FAILED": "The PDF could not be read. Check whether it is damaged or encrypted.",
+      "OCR_ENCRYPTED_PDF": "This PDF is encrypted. Choose an unencrypted copy.",
       "OCR_PAGE_LIMIT": "The PDF must contain 1 to 20 pages. Check or split the file.",
       "OCR_PAGE_SIZE": "A PDF page is too large. Reduce its size and try again.",
       "OCR_PAGE_EMPTY": "No text was recognized on a page. Check the scan quality and content.",
@@ -7799,6 +7800,9 @@
     "unsupportedMedia": "Remove audio and video attachments before asking about local materials.",
     "answerTitle": "Reply from the intranet model",
     "createArtifact": "Generate {{format}}",
+    "recognizePdf": "Recognize scanned PDF",
+    "ocrHint": "Scan recognition keeps the PDF and recognized text on this computer.",
+    "selectOneScan": "Select one scanned PDF to recognize.",
     "visibleSheets": "Generating XLSX uses visible sheets. Set any sheet you want to include to visible, then save the workbook.",
     "mixedFormats": "Choose files that support the same action. Remove files of a different type to continue.",
     "documentInstruction": "Enter instructions in the message box (up to 8,000 characters).",
@@ -7852,7 +7856,17 @@
       "LOCAL_PDF_SOURCE_LIMIT": "This PDF exceeds the reading limit. Choose a smaller PDF or split it and try again.",
       "LOCAL_PDF_RUNTIME_MISSING": "PDF support is missing. Install the complete desktop client.",
       "LOCAL_PDF_UNSUPPORTED_GLYPH": "The result contains characters the PDF font cannot display. Revise the instructions and retry.",
-      "LOCAL_PDF_GENERATION_FAILED": "Could not generate the PDF. Check the enterprise model or revise the instructions and retry."
+      "LOCAL_PDF_GENERATION_FAILED": "Could not generate the PDF. Check the enterprise model or revise the instructions and retry.",
+      "LOCAL_OCR_EXISTS": "This file already exists. Choose a new file name.",
+      "LOCAL_OCR_SAVE_FAILED": "Could not save the recognition result. Check the save location.",
+      "LOCAL_OCR_OPEN_FAILED": "Could not open the recognition result. Check the file and your text editor.",
+      "LOCAL_OCR_INVALID_FILE": "Could not read the scanned PDF. Check whether the file is damaged.",
+      "LOCAL_OCR_ENCRYPTED_FILE": "This PDF is encrypted. Choose an unencrypted copy.",
+      "LOCAL_OCR_RUNTIME_MISSING": "Offline recognition resources are unavailable. Check that your desktop installation supports scan recognition.",
+      "LOCAL_OCR_SOURCE_LIMIT": "This PDF exceeds the recognition limit. Choose a smaller PDF or split it and try again.",
+      "LOCAL_OCR_NO_TEXT": "At least one page has no recognizable text. Check the scan and try again.",
+      "LOCAL_OCR_RECOGNITION_FAILED": "Text recognition failed. Check the scan quality and try again.",
+      "LOCAL_OCR_TIMEOUT": "Recognition took too long. Split the PDF and try again."
     }
   }
 }

@@ -62,14 +62,17 @@ def native_run(data):
     if not root:
         pytest.skip("requires prepared native OCR runtime (COLINK_TEST_OCR_ROOT)")
     root = Path(root)
-    python = root / "runtime" / ("python.exe" if sys.platform == "win32" else "bin/python3")
     result = subprocess.run(
-        [str(python), "-I", str(root / "ocr/runner.py")],
+        [str(native_python(root)), "-I", str(root / "ocr/runner.py")],
         input=data,
         capture_output=True,
         timeout=180,
     )
     return result.returncode, json.loads(result.stdout)
+
+
+def native_python(root: Path) -> Path:
+    return root / "runtime" / ("python.exe" if sys.platform == "win32" else "bin/python3")
 
 
 def blank_pdf(count=1, size=300):
@@ -137,19 +140,20 @@ def test_native_oversized_page_is_not_rendered():
     assert "OCR_PAGE_SIZE" in reply["error"]
 
 
-def test_native_password_protected_pdf_is_a_failure():
+def test_native_encrypted_pdf_is_rejected_even_if_it_opens_without_a_password():
     import io
 
     from pypdf import PdfWriter
 
-    writer = PdfWriter()
-    writer.add_blank_page(width=300, height=300)
-    writer.encrypt("test-password")
-    stream = io.BytesIO()
-    writer.write(stream)
-    status, reply = native_run(stream.getvalue())
-    assert status != 0
-    assert "OCR_PARSE_FAILED" in reply["error"]
+    for password in ("test-password", ""):
+        writer = PdfWriter()
+        writer.add_blank_page(width=300, height=300)
+        writer.encrypt(password, owner_password="test-owner")
+        stream = io.BytesIO()
+        writer.write(stream)
+        status, reply = native_run(stream.getvalue())
+        assert status != 0
+        assert reply == {"error": "OCR_ENCRYPTED_PDF"}
 
 
 def test_corrupt_model_is_reported_without_downloading(tmp_path):
@@ -172,7 +176,15 @@ def test_corrupt_model_is_reported_without_downloading(tmp_path):
         "r['extract'](sys.stdin.buffer.read(),Path(sys.argv[3]))"
     )
     result = subprocess.run(
-        [sys.executable, "-I", "-c", code, str(root / "packages"), str(RUNNER), str(models)],
+        [
+            str(native_python(root)),
+            "-I",
+            "-c",
+            code,
+            str(root / "packages"),
+            str(RUNNER),
+            str(models),
+        ],
         input=(RUNNER.parents[2] / "tests/fixtures/ocr/scanned.pdf").read_bytes(),
         capture_output=True,
         timeout=30,

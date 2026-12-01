@@ -55,6 +55,16 @@ const ERROR_CODES = [
   "LOCAL_PDF_RUNTIME_MISSING",
   "LOCAL_PDF_UNSUPPORTED_GLYPH",
   "LOCAL_PDF_GENERATION_FAILED",
+  "LOCAL_OCR_EXISTS",
+  "LOCAL_OCR_SAVE_FAILED",
+  "LOCAL_OCR_OPEN_FAILED",
+  "LOCAL_OCR_INVALID_FILE",
+  "LOCAL_OCR_ENCRYPTED_FILE",
+  "LOCAL_OCR_RUNTIME_MISSING",
+  "LOCAL_OCR_SOURCE_LIMIT",
+  "LOCAL_OCR_NO_TEXT",
+  "LOCAL_OCR_RECOGNITION_FAILED",
+  "LOCAL_OCR_TIMEOUT",
 ] as const;
 
 export function useChatLocalFiles(
@@ -64,6 +74,7 @@ export function useChatLocalFiles(
   const { t, i18n } = useTranslation();
   const native = desktopLocalFiles();
   const open = native?.openArtifact ?? native?.openDocx;
+  const recognize = native?.openArtifact ? native.recognizePdf : undefined;
   const createByFormat: Record<
     DocumentFormat,
     DesktopLocalFiles["createDocx"]
@@ -72,6 +83,9 @@ export function useChatLocalFiles(
     xlsx: native?.openArtifact ? native.createXlsx : undefined,
     pptx: native?.openArtifact ? native.createPptx : undefined,
     pdf: native?.openArtifact ? native.createPdf : undefined,
+    ocr: recognize
+      ? ({ instruction: _instruction, ...selection }) => recognize(selection)
+      : undefined,
   };
   const [draftRevision, setDraftRevision] = useState(0);
   const conversationId = useMemo(() => {
@@ -432,13 +446,19 @@ export function useChatLocalFiles(
           (action === "ask" || action === "docx")),
     );
   const canAsk = supports("ask");
-  const documentFormats = (
+  const availableFormats = (
     Object.keys(createByFormat) as DocumentFormat[]
   ).filter((format) => Boolean(createByFormat[format]));
-  const creationFormats = documentFormats.filter(supports);
+  const documentFormats = availableFormats.filter((format) => format !== "ocr");
+  const creationFormats = availableFormats.filter(
+    (format) =>
+      supports(format) &&
+      (format !== "ocr" || (scopes.length === 1 && scopes[0]?.kind === "file")),
+  );
 
   return {
     available: !!native,
+    ocrAvailable: Boolean(recognize),
     canAsk,
     incompatible: !canAsk && creationFormats.length === 0,
     documentFormats,

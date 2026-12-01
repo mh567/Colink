@@ -99,6 +99,7 @@ interface ChatInputProps {
   /** Team room: the host turn itself can still be interrupted while it is the only speaker. */
   isTeam?: boolean;
   disabled?: boolean;
+  allowLocalOcr?: boolean;
   /** Pre-fill the input with this text on mount (e.g. navigated from another page). */
   initialText?: string;
   /** Called when the composer is cleared after a successful send/queue. */
@@ -166,6 +167,7 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
       holdSend = false,
       isTeam = false,
       disabled,
+      allowLocalOcr,
       initialText = "",
       onComposerCleared,
       availableModels,
@@ -301,6 +303,17 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
     );
     useEffect(() => () => uploadDialog.current?.destroy(), [agentId, threadId]);
     const localFiles = useChatLocalFiles(agentId, threadId);
+    const ocrOnly = Boolean(
+      disabled && allowLocalOcr && localFiles.ocrAvailable,
+    );
+    const localFilesDisabled =
+      isStreaming || holdSend || (disabled && !ocrOnly);
+    const creationFormats = ocrOnly
+      ? localFiles.creationFormats.filter((format) => format === "ocr")
+      : localFiles.creationFormats;
+    const incompatibleSelection = ocrOnly
+      ? localFiles.scopes.length > 0 && creationFormats.length === 0
+      : localFiles.incompatible;
     const {
       attachments,
       uploading,
@@ -999,22 +1012,23 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
             busy={localFiles.busy}
             error={
               localFiles.error ??
-              (localFiles.incompatible ? t("localFiles.mixedFormats") : null)
+              (incompatibleSelection
+                ? t(
+                    ocrOnly
+                      ? "localFiles.selectOneScan"
+                      : "localFiles.mixedFormats",
+                  )
+                : null)
             }
             onRemove={(id) => void localFiles.remove(id)}
             onCancel={localFiles.cancel}
             artifacts={localFiles.artifacts}
             artifactStatus={localFiles.artifactStatus}
             artifactFormat={localFiles.artifactFormat}
-            creationDisabled={
-              !text.trim() ||
-              text.trim().length > 8000 ||
-              disabled ||
-              isStreaming ||
-              holdSend ||
-              uploading
-            }
-            creationFormats={localFiles.creationFormats}
+            ocrOnly={ocrOnly}
+            instructionValid={!!text.trim() && text.trim().length <= 8000}
+            creationDisabled={localFilesDisabled || uploading}
+            creationFormats={creationFormats}
             onCreate={(format) =>
               void localFiles.createArtifact(format, text.trim())
             }
@@ -1192,9 +1206,11 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
             localFilesAvailable={localFiles.available}
             localDocumentFormats={localFiles.documentFormats}
             localFilesBusy={localFiles.busy}
-            localFilesDisabled={isStreaming || holdSend || disabled}
+            localFilesDisabled={localFilesDisabled}
             onLocalFileSelect={() => void localFiles.select("files")}
-            onLocalFolderSelect={() => void localFiles.select("directory")}
+            onLocalFolderSelect={
+              ocrOnly ? undefined : () => void localFiles.select("directory")
+            }
             onNewChat={handleNewChat}
             onPolish={() => void handlePolish()}
             onToggleVoice={() => toggleVoice()}
