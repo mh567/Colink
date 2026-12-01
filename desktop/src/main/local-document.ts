@@ -16,6 +16,16 @@ import { portableLaunch } from "./sidecar.js";
 
 const MAX_BYTES = 1024 * 1024;
 
+function documentEnvironment(
+  format: DocumentFormat,
+): NodeJS.ProcessEnv | undefined {
+  if (format !== "ocr") return undefined;
+  const env: NodeJS.ProcessEnv = { PYTHONUTF8: "1" };
+  if (process.platform === "win32" && process.env.SystemRoot)
+    env.SystemRoot = process.env.SystemRoot;
+  return env;
+}
+
 export async function documentRuntime(
   portable: string,
   format: DocumentFormat,
@@ -76,6 +86,7 @@ export async function documentCodec(
     const args = format === "ocr" ? [] : [command];
     const child = spawn(launch.executable, ["-I", "-B", runner, ...args], {
       cwd: launch.cwd,
+      env: documentEnvironment(format),
       signal: deadline,
       windowsHide: true,
       stdio: ["pipe", "pipe", "ignore"],
@@ -199,6 +210,7 @@ export function publishDocument(
       ["-I", "-B", runtime.publisher, command],
       {
         cwd: runtime.cwd,
+        env: documentEnvironment(runtime.format),
         windowsHide: true,
         stdio: ["pipe", "pipe", "ignore"],
       },

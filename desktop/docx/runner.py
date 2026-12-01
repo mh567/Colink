@@ -549,13 +549,13 @@ def _publish(source: BinaryIO, status: BinaryIO, extension: str) -> bytes:
 
 def main() -> int:
     mode = sys.argv[1] if len(sys.argv) == 2 else ""
-    extension = {
-        "publish": ".docx",
-        "publish-xlsx": ".xlsx",
-        "publish-pptx": ".pptx",
-        "publish-pdf": ".pdf",
-        "publish-ocr": ".txt",
-    }.get(mode)
+    extension, format_name = {
+        "publish": (".docx", "DOCX"),
+        "publish-xlsx": (".xlsx", "XLSX"),
+        "publish-pptx": (".pptx", "PPTX"),
+        "publish-pdf": (".pdf", "PDF"),
+        "publish-ocr": (".txt", "OCR"),
+    }.get(mode, ("", ""))
     try:
         if extension:
             result = _publish(sys.stdin.buffer, sys.stdout.buffer, extension)
@@ -569,7 +569,6 @@ def main() -> int:
     except FileExistsError:
         if not extension:
             return 2
-        format_name = "OCR" if extension == ".txt" else extension[1:].upper()
         code = f"LOCAL_{format_name}_EXISTS"
         result = json.dumps({"error": code}).encode()
     except Exception:

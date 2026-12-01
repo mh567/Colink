@@ -1891,9 +1891,7 @@ function ChatPageInner() {
                 !modelsReady ||
                 availableModels.length === 0
               }
-              allowLocalOcr={
-                agentChatReady && !noAgents && !memoryMaintBlocking
-              }
+              allowLocalOcr={activeAgent !== null && !memoryMaintBlocking}
               initialText={prefillInputRef.current}
               onComposerCleared={() => {
                 prefillInputRef.current = "";

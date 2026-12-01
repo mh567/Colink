@@ -3,6 +3,8 @@ import { execFileSync } from "node:child_process";
 import { lstatSync, promises as fs, writeFileSync } from "node:fs";
 import {
   access,
+  copyFile,
+  cp,
   mkdir,
   mkdtemp,
   readFile,
@@ -17,6 +19,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import {
   documentCodec,
   documentRuntime,
@@ -399,6 +402,145 @@ test("a selected PDF offers local scan recognition without making it chat input"
       /LOCAL_SCOPE_UNSUPPORTED_FILE/,
     );
   }));
+
+test("OCR rejects multiple files and directories before asking where to save", async () =>
+  fixture(async (_file, dir) => {
+    const sources = [join(dir, "first.pdf"), join(dir, "second.pdf")];
+    await Promise.all(sources.map((path) => writeFile(path, "%PDF-1.7\n")));
+    const local = new LocalFiles(async () => 7);
+    for (const kind of ["files", "directory"] as const) {
+      const scopes = await local.select({ ...session, kind }, async () =>
+        kind === "files" ? sources : [dir],
+      );
+      await assert.rejects(
+        recognizePdf(
+          local,
+          dir,
+          {
+            ...session,
+            ids: scopes.map(({ id }) => id),
+          },
+          async () => assert.fail("unexpected save dialog"),
+        ),
+        /LOCAL_SCOPE_UNSUPPORTED_FILE/,
+      );
+    }
+  }));
+
+test(
+  "portable OCR uses a minimal environment, handles a missing model and stops on cancellation",
+  { timeout: 30_000 },
+  async (t) => {
+    const portable = await testPortableRoot(t);
+    if (!portable) return;
+    if (
+      !["darwin-arm64", "linux-arm64", "linux-x64", "win32-x64"].includes(
+        `${process.platform}-${process.arch}`,
+      )
+    ) {
+      t.skip("portable OCR is not shipped for this platform");
+      return;
+    }
+    await fixture(async (_file, dir) => {
+      const root = join(dir, "portable");
+      const ocr = join(root, "ocr");
+      const models = join(ocr, "models");
+      const runner = join(ocr, "runner.py");
+      await mkdir(models, { recursive: true });
+      await mkdir(join(root, "docx"));
+      await mkdir(join(root, "packages"));
+      await cp(join(portable, "runtime"), join(root, "runtime"), {
+        recursive: true,
+        verbatimSymlinks: true,
+      });
+      await copyFile(join(portable, "launch.py"), join(root, "launch.py"));
+      await copyFile(
+        join(portable, "docx", "runner.py"),
+        join(root, "docx", "runner.py"),
+      );
+      await copyFile(join(portable, "ocr", "runner.py"), runner);
+      for (const name of [
+        "PP-OCRv6_det_small.onnx",
+        "ch_ppocr_mobile_v2.0_cls_mobile.onnx",
+      ]) {
+        await copyFile(
+          join(portable, "ocr", "models", name),
+          join(models, name),
+        );
+      }
+
+      const source = join(dir, "scan.pdf");
+      const output = join(dir, "recognized.txt");
+      await copyFile(
+        join(__dirname, "../../../../tests/fixtures/ocr/scanned.pdf"),
+        source,
+      );
+      const local = new LocalFiles(async () => 7);
+      const recognize = async () => {
+        const [scope] = await local.select(
+          { ...session, kind: "files" },
+          async () => [source],
+        );
+        return recognizePdf(
+          local,
+          root,
+          { ...session, ids: [scope!.id] },
+          async () => output,
+        );
+      };
+      await assert.rejects(recognize(), /LOCAL_OCR_RUNTIME_MISSING/);
+      await assert.rejects(access(output), { code: "ENOENT" });
+
+      const parentOnly = "COLINK_TEST_OCR_PARENT_ONLY";
+      const previous = process.env[parentOnly];
+      process.env[parentOnly] = "test";
+      t.after(() => {
+        if (previous === undefined) delete process.env[parentOnly];
+        else process.env[parentOnly] = previous;
+      });
+      // A controlled worker lets the test cancel while recognition is active.
+      await writeFile(
+        runner,
+        `
+import json, os, sys, time
+from pathlib import Path
+sys.stdin.buffer.read()
+if os.getenv("${parentOnly}") is not None or os.getenv("PYTHONUTF8") != "1":
+    print(json.dumps({"error": "unexpected environment"}))
+    sys.exit(1)
+Path("recognition-started").touch()
+time.sleep(15)
+print(json.dumps({"text": "recognized text"}))
+`,
+      );
+      const pending = recognize();
+      const started = (async () => {
+        for (let attempt = 0; attempt < 100; attempt++) {
+          try {
+            await access(join(root, "recognition-started"));
+            return true;
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+          }
+          await delay(25);
+        }
+        return false;
+      })();
+      try {
+        assert.equal(
+          await Promise.race([started, pending.then(() => false)]),
+          true,
+        );
+        local.clearScopes();
+        assert.equal(await pending, null);
+        await assert.rejects(access(output), { code: "ENOENT" });
+      } finally {
+        local.clearScopes();
+        await Promise.allSettled([started, pending]);
+      }
+    });
+  },
+);
 
 test("portable OCR saves both pages of the scan as a conversation artifact", async (t) => {
   const portable = await testPortableRoot(t);
