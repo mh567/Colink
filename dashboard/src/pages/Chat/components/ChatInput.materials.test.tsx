@@ -232,6 +232,50 @@ beforeEach(() => {
   );
 });
 
+it("answers from the explicitly chosen local browser page in the composer", async () => {
+  const page = {
+    id: "tab-1",
+    title: "Inventory",
+    url: "https://inventory.example.test/orders",
+    selection: 1,
+  };
+  const browser = {
+    open: vi.fn().mockResolvedValue(undefined),
+    list: vi.fn().mockResolvedValue([page]),
+    read: vi.fn().mockResolvedValue({
+      ...page,
+      text: "DEMO-42 has 18 units.",
+      incomplete: false,
+    }),
+  };
+  Object.assign(window.colinkDesktop!, { localBrowser: browser });
+  const onSend = vi.fn();
+  render(composer({ onSend }));
+  fireEvent.click(screen.getByRole("button", { name: "Use on this computer" }));
+  fireEvent.click(
+    await screen.findByRole("menuitem", { name: "Local web page" }),
+  );
+  fireEvent.click(
+    screen.getByRole("button", { name: "Open dedicated browser" }),
+  );
+  await waitFor(() => expect(browser.open).toHaveBeenCalled());
+  fireEvent.click(screen.getByRole("button", { name: "Refresh tabs" }));
+  fireEvent.click(await screen.findByRole("button", { name: /Inventory/ }));
+  await screen.findByRole("region", { name: "Local web page" });
+  fireEvent.change(screen.getByRole("textbox"), {
+    target: { value: "How many units are available?" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Send" }));
+  expect(await screen.findByText("Private reply")).toBeInTheDocument();
+  expect(localQuestion.mock.calls[0]?.[0]).toEqual({
+    instruction: "How many units are available?",
+    text: "DEMO-42 has 18 units.",
+    thread_id: "thread-1",
+    attachments: [],
+  });
+  expect(onSend).not.toHaveBeenCalled();
+});
+
 it("creates and opens a DOCX from the composer without posting a normal chat turn", async () => {
   const onSend = vi.fn();
   render(composer({ onSend }));

@@ -7485,6 +7485,10 @@
     "emptyResult": "The model returned an empty result"
   },
   "localBrowser": {
+    "chatPage": "Local web page",
+    "chatLogin": "Sign in to your intranet site in the dedicated browser, then refresh the tabs.",
+    "chatPageDisclosure": "Sending shares readable page text with the enterprise model.",
+    "removePage": "Remove local web page",
     "title": "Local browser",
     "hint": "Sign in and open the page in the dedicated browser. Return here, refresh the tabs, and select the page to read.",
     "connecting": "Connecting to the desktop client…",

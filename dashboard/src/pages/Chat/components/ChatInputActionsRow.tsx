@@ -10,6 +10,7 @@ import {
   Monitor,
   FileUp,
   FolderUp,
+  Globe,
   Zap,
   Link2,
   Sparkles,
@@ -187,6 +188,7 @@ interface ChatInputActionsRowProps {
   localFilesDisabled?: boolean;
   onLocalFileSelect?: () => void;
   onLocalFolderSelect?: () => void;
+  onLocalBrowserSelect?: () => void;
   onNewChat: () => void;
   onPolish: () => void;
   onToggleVoice: () => void;
@@ -252,6 +254,7 @@ export default function ChatInputActionsRow({
   localFilesDisabled = disabled,
   onLocalFileSelect,
   onLocalFolderSelect,
+  onLocalBrowserSelect,
   onNewChat,
   onPolish,
   onToggleVoice,
@@ -1170,6 +1173,22 @@ export default function ChatInputActionsRow({
                     <span>
                       {t("localFiles.selectFolder", "Select local folder")}
                     </span>
+                  </span>
+                </button>
+              )}
+              {onLocalBrowserSelect && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className={styles.mobileOverflowItem}
+                  onClick={() => {
+                    setLocalFilesOpen(false);
+                    onLocalBrowserSelect();
+                  }}
+                >
+                  <span className={styles.mobileOverflowItemMain}>
+                    <Globe size={16} />
+                    <span>{t("localBrowser.chatPage")}</span>
                   </span>
                 </button>
               )}

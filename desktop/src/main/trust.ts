@@ -34,6 +34,7 @@ export async function verifySession(
   server: string,
   session: ScopeSession,
   request: typeof fetch = fetch,
+  requiredPermission?: string,
 ): Promise<number> {
   const base = normalizeServerURL(server);
   const get = async (path: string): Promise<unknown> => {
@@ -45,8 +46,17 @@ export async function verifySession(
     if (!response.ok) throw new Error("LOCAL_SCOPE_AUTH_FAILED");
     return response.json();
   };
-  const user = (await get("api/auth/me")) as { id?: number };
+  const user = (await get("api/auth/me")) as {
+    id?: number;
+    permissions?: unknown;
+  };
   if (!Number.isSafeInteger(user?.id) || user.id! <= 0)
+    throw new Error("LOCAL_SCOPE_AUTH_FAILED");
+  if (
+    requiredPermission &&
+    (!Array.isArray(user.permissions) ||
+      !user.permissions.includes(requiredPermission))
+  )
     throw new Error("LOCAL_SCOPE_AUTH_FAILED");
   await get(`api/agents/${encodeURIComponent(session.agentId)}`);
   if (!session.conversationId.startsWith("draft:")) {

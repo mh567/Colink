@@ -34,6 +34,7 @@ import { useVoiceInput } from "../../../hooks/useVoiceInput";
 import { useChatAttachments } from "../hooks/useChatAttachments";
 import { useChatLocalFiles } from "../hooks/useChatLocalFiles";
 import ChatLocalFiles from "./ChatLocalFiles";
+import ChatLocalBrowser from "./ChatLocalBrowser";
 import { onSteerRestore } from "../hooks/chatStore";
 import { useSlashMentionInput } from "../hooks/useSlashMentionInput";
 import { stripThinkingTags } from "../utils/chatAttachments";
@@ -303,6 +304,8 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
     );
     useEffect(() => () => uploadDialog.current?.destroy(), [agentId, threadId]);
     const localFiles = useChatLocalFiles(agentId, threadId);
+    const hasLocalMaterial =
+      localFiles.scopes.length > 0 || localFiles.page !== null;
     const ocrOnly = Boolean(
       disabled && allowLocalOcr && localFiles.ocrAvailable,
     );
@@ -667,6 +670,7 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
         (!trimmed &&
           attachments.length === 0 &&
           localFiles.scopes.length === 0) ||
+        (localFiles.page && !trimmed) ||
         disabled ||
         uploading ||
         localFiles.busy
@@ -674,7 +678,11 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
         return;
       const wireText = materializeSkillSlashes(trimmed, skillTokenRefs).trim();
       const slashItem = matchSlashCommand(wireText);
-      if (slashItem && slashItem.spec.client_action !== "none") {
+      if (
+        !localFiles.page &&
+        slashItem &&
+        slashItem.spec.client_action !== "none"
+      ) {
         // Slash actions are never queued — run immediately or leave input alone.
         if (isStreaming || holdSend) return;
         runSlashCommand(slashItem);
@@ -684,7 +692,7 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
       const ta = textareaRef.current;
       const prevHeight = ta ? ta.getBoundingClientRect().height : 0;
 
-      if (localFiles.scopes.length > 0 && (isStreaming || holdSend)) {
+      if (hasLocalMaterial && (isStreaming || holdSend)) {
         antMessage.warning(
           t(
             "localFiles.waitForReply",
@@ -718,7 +726,7 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
         return;
       }
 
-      if (localFiles.scopes.length > 0) {
+      if (hasLocalMaterial) {
         const uploaded = [];
         for (const { kind, mediaType, workspacePath } of attachments) {
           if (
@@ -748,6 +756,7 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
       attachments,
       uploading,
       localFiles,
+      hasLocalMaterial,
       onSend,
       onQueue,
       disabled,
@@ -952,6 +961,7 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
         )?.spec.client_action;
     const canSend = Boolean(
       (text.trim() || attachments.length > 0 || localFiles.scopes.length > 0) &&
+        (!localFiles.page || text.trim()) &&
         (localFiles.canAsk ||
           (clientSlashAction && clientSlashAction !== "none")) &&
         !disabled &&
@@ -1005,7 +1015,28 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
               <p className={styles.localMaterialAnswer}>
                 {localFiles.localAnswer}
               </p>
+              {localFiles.localAnswerPage && (
+                <p className={styles.localMaterialAnswer}>
+                  {t("localBrowser.source")}: {localFiles.localAnswerPage.url}
+                </p>
+              )}
+              {localFiles.localAnswerIncomplete && (
+                <p>{t("localBrowser.incompleteResult")}</p>
+              )}
             </section>
+          )}
+          {localFiles.browserAvailable && (
+            <ChatLocalBrowser
+              page={localFiles.page}
+              open={localFiles.browserPicker}
+              pages={localFiles.browserPages}
+              error={localFiles.browserError}
+              busy={localFiles.busy}
+              browse={localFiles.browse}
+              onCancel={localFiles.closeBrowserPicker}
+              onChoose={(page) => void localFiles.choosePage(page)}
+              onRemove={localFiles.removePage}
+            />
           )}
           <ChatLocalFiles
             scopes={localFiles.scopes}
@@ -1210,6 +1241,11 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
             onLocalFileSelect={() => void localFiles.select("files")}
             onLocalFolderSelect={
               ocrOnly ? undefined : () => void localFiles.select("directory")
+            }
+            onLocalBrowserSelect={
+              !ocrOnly && localFiles.browserAvailable
+                ? localFiles.openBrowserPicker
+                : undefined
             }
             onNewChat={handleNewChat}
             onPolish={() => void handlePolish()}

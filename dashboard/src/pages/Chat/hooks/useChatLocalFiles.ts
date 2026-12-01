@@ -2,10 +2,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   askLocalMaterial,
+  desktopLocalBrowser,
   desktopLocalFiles,
   type DesktopLocalFiles,
   type DocumentFormat,
   type LocalArtifact,
+  type LocalBrowserPage,
   type LocalFileAction,
   type LocalFileScope,
 } from "../../../api/desktop";
@@ -16,6 +18,14 @@ import {
   type AuthTokenRenewal,
 } from "../../../api/request";
 import { parseApiError } from "../../../utils/apiError";
+
+function browserErrorCode(cause: unknown): string {
+  return (
+    (cause instanceof Error
+      ? /\bBROWSER_[A-Z_]+\b/.exec(cause.message)?.[0]
+      : undefined) ?? "BROWSER_TASK_FAILED"
+  );
+}
 
 const ERROR_CODES = [
   "LOCAL_SCOPE_INVALID",
@@ -73,6 +83,7 @@ export function useChatLocalFiles(
 ) {
   const { t, i18n } = useTranslation();
   const native = desktopLocalFiles();
+  const browser = desktopLocalBrowser();
   const open = native?.openArtifact ?? native?.openDocx;
   const recognize = native?.openArtifact ? native.recognizePdf : undefined;
   const createByFormat: Record<
@@ -107,7 +118,15 @@ export function useChatLocalFiles(
   const [localAnswer, setLocalAnswer] = useState<{
     key: string;
     text: string;
+    page?: LocalBrowserPage;
+    incomplete?: boolean;
   } | null>(null);
+  const [page, setPage] = useState<LocalBrowserPage | null>(null);
+  const [browserPicker, setBrowserPicker] = useState(false);
+  const [browserPages, setBrowserPages] = useState<LocalBrowserPage[] | null>(
+    null,
+  );
+  const [browserError, setBrowserError] = useState<string | null>(null);
   const [scopes, setScopes] = useState<LocalFileScope[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -148,6 +167,10 @@ export function useChatLocalFiles(
       localAnswerController.current?.abort();
       pending.current = false;
       setScopes([]);
+      setPage(null);
+      setBrowserPicker(false);
+      setBrowserPages(null);
+      setBrowserError(null);
       setBusy(false);
       setError(null);
       setArtifactStatus(null);
@@ -226,7 +249,10 @@ export function useChatLocalFiles(
       setError(null);
       try {
         const selected = await native.select({ ...identity(), kind });
-        if (current()) setScopes((previous) => [...previous, ...selected]);
+        if (current() && selected.length) {
+          setPage(null);
+          setScopes((previous) => [...previous, ...selected]);
+        }
       } catch (cause) {
         if (current()) {
           clear();
@@ -241,6 +267,73 @@ export function useChatLocalFiles(
     },
     [native, scopeKey, identity, errorMessage, clear],
   );
+
+  const browserErrorMessage = useCallback(
+    (cause: unknown) =>
+      t(`localBrowser.errors.${browserErrorCode(cause)}`, {
+        defaultValue: t("localBrowser.errors.BROWSER_TASK_FAILED"),
+      }),
+    [t],
+  );
+
+  const browse = async (action: "open" | "list") => {
+    if (!browser || pending.current) return;
+    const startedAt = revision.current;
+    const request = identity();
+    const current = () =>
+      startedAt === revision.current &&
+      activeKey.current === scopeKey &&
+      getAuthToken() === request.accessToken;
+    pending.current = true;
+    setBusy(true);
+    setBrowserError(null);
+    setPage(null);
+    try {
+      if (action === "open") {
+        await browser.open(request);
+        if (current()) setBrowserPages(null);
+      } else {
+        const tabs = await browser.list(request);
+        if (current()) setBrowserPages(tabs);
+      }
+    } catch (cause) {
+      if (current()) {
+        setBrowserPages(null);
+        setBrowserError(browserErrorMessage(cause));
+      }
+    } finally {
+      if (startedAt === revision.current && activeKey.current === scopeKey) {
+        pending.current = false;
+        setBusy(false);
+      }
+    }
+  };
+
+  const choosePage = async (selected: LocalBrowserPage) => {
+    if (!native || pending.current) return;
+    const startedAt = revision.current;
+    setError(null);
+    pending.current = true;
+    setBusy(true);
+    try {
+      for (const { id } of scopes) await native.remove(id);
+      if (startedAt !== revision.current || activeKey.current !== scopeKey)
+        return;
+      setScopes([]);
+      setPage(selected);
+      setBrowserPicker(false);
+    } catch (cause) {
+      if (startedAt === revision.current && activeKey.current === scopeKey) {
+        clear();
+        setError(errorMessage(cause));
+      }
+    } finally {
+      if (startedAt === revision.current && activeKey.current === scopeKey) {
+        pending.current = false;
+        setBusy(false);
+      }
+    }
+  };
 
   const remove = useCallback(
     async (id: string) => {
@@ -276,7 +369,7 @@ export function useChatLocalFiles(
       attachments: string[],
       onAnswered: () => void,
     ) => {
-      if (!native || pending.current || !scopes.length) return;
+      if (!native || pending.current || (!scopes.length && !page)) return;
       if (!native.materialEndpoint) {
         setError(t("localFiles.errors.LOCAL_SCOPE_UPDATE_REQUIRED"));
         return;
@@ -306,13 +399,21 @@ export function useChatLocalFiles(
       window.addEventListener(AUTH_TOKEN_RENEWED_EVENT, onRenewedToken);
       try {
         let text: string;
+        let incomplete: boolean | undefined;
         try {
-          ({ text } = await native.consume({
-            ...requestIdentity,
-            ids: scopes.map(({ id }) => id),
-          }));
+          if (page && browser) {
+            const result = await browser.read({ ...requestIdentity, page });
+            if (!result) return;
+            ({ text, incomplete } = result);
+          } else {
+            ({ text } = await native.consume({
+              ...requestIdentity,
+              ids: scopes.map(({ id }) => id),
+            }));
+          }
         } catch (cause) {
-          if (current()) setError(errorMessage(cause));
+          if (current())
+            setError(page ? browserErrorMessage(cause) : errorMessage(cause));
           return;
         }
         if (!current() || controller.signal.aborted || !sameLogin()) return;
@@ -326,7 +427,12 @@ export function useChatLocalFiles(
           requestIdentity.locale,
         );
         if (current() && !controller.signal.aborted && sameLogin()) {
-          setLocalAnswer({ key: scopeKey, text: result.text });
+          setLocalAnswer({
+            key: scopeKey,
+            text: result.text,
+            page: page ?? undefined,
+            incomplete,
+          });
           onAnswered();
         }
       } catch (cause) {
@@ -342,12 +448,25 @@ export function useChatLocalFiles(
           localAnswerController.current = null;
         if (current()) {
           setScopes([]);
+          setPage(null);
           pending.current = false;
           setBusy(false);
         }
       }
     },
-    [native, scopes, scopeKey, identity, errorMessage, clear, t, threadId],
+    [
+      native,
+      scopes,
+      page,
+      browser,
+      scopeKey,
+      identity,
+      errorMessage,
+      browserErrorMessage,
+      clear,
+      t,
+      threadId,
+    ],
   );
 
   const createArtifact = async (
@@ -455,6 +574,10 @@ export function useChatLocalFiles(
       supports(format) &&
       (format !== "ocr" || (scopes.length === 1 && scopes[0]?.kind === "file")),
   );
+  const answer =
+    localAnswer?.key === scopeKey && getAuthToken() === artifactToken.current
+      ? localAnswer
+      : null;
 
   return {
     available: !!native,
@@ -464,6 +587,22 @@ export function useChatLocalFiles(
     documentFormats,
     creationFormats,
     scopes,
+    page,
+    browserAvailable: Boolean(
+      browser && agentId && !agentId.startsWith("bridge:"),
+    ),
+    browserPicker,
+    browserPages,
+    browserError,
+    browse,
+    openBrowserPicker: () => {
+      setBrowserError(null);
+      setBrowserPages(null);
+      setBrowserPicker(true);
+    },
+    closeBrowserPicker: () => setBrowserPicker(false),
+    choosePage,
+    removePage: () => setPage(null),
     busy,
     error,
     select,
@@ -471,10 +610,9 @@ export function useChatLocalFiles(
     clear,
     newConversation,
     ask,
-    localAnswer:
-      localAnswer?.key === scopeKey && getAuthToken() === artifactToken.current
-        ? localAnswer.text
-        : null,
+    localAnswer: answer?.text ?? null,
+    localAnswerPage: answer?.page,
+    localAnswerIncomplete: answer?.incomplete,
     artifacts,
     artifactStatus,
     artifactFormat,

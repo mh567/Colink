@@ -15,6 +15,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import ModuleType
+from urllib.parse import parse_qs
 
 import pytest
 
@@ -1060,6 +1061,167 @@ def test_edge_private_pipe_and_read_only_evidence(runner, tmp_path, monkeypatch)
         thread.start()
         try:
             asyncio.run(run(f"http://127.0.0.1:{server.server_port}"))
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def test_prepared_query_rejects_a_reloaded_document_at_the_same_address(runner, browser, tmp_path):
+    async def verify():
+        local = runner.LocalBrowser(tmp_path.resolve() / "profile")
+        try:
+            await local.action("open", "", "")
+            await local.action("prepare_query", _ORDERS, "A")
+            browser.loader = "reloaded"
+            with pytest.raises(runner.BrowserError, match="BROWSER_READ_BLOCKED"):
+                await local.action("query_prepared", _ORDERS, "A")
+        finally:
+            await local.close()
+
+    asyncio.run(verify())
+
+
+def test_prepared_query_reads_the_selected_document_once(runner, browser, tmp_path):
+    selection = {"tab_id": "A", "url": _ORDERS}
+    prepared = {"action": "prepare_query", **selection}
+    query = {"action": "query_prepared", **selection}
+    _, prepared_reply, first_read, second_read = _request(
+        runner, tmp_path, {"action": "open"}, prepared, query, query
+    )
+    assert prepared_reply == {}
+    assert first_read == {
+        "title": "订单",
+        "url": _ORDERS,
+        "text": "订单 123：已发货",
+        "incomplete": False,
+    }
+    assert second_read == {"error": "BROWSER_READ_BLOCKED"}
+
+
+@pytest.mark.live
+@pytest.mark.skipif(
+    not os.environ.get("COLINK_TEST_BROWSER"),
+    reason="requires COLINK_TEST_BROWSER pointing to an installed Chromium browser",
+)
+def test_local_browser_login_isolated_and_only_visible_text_is_read(runner, tmp_path, monkeypatch):
+    executable = Path(os.environ["COLINK_TEST_BROWSER"])
+    assert executable.is_absolute() and executable.is_file()
+    monkeypatch.setattr(runner, "browser_executable", lambda: executable)
+    login = """
+        <form method="post" action="/login">
+            <input name="employee">
+            <input type="password" name="password">
+            <button>Sign in</button>
+        </form>
+    """
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            cookie = self.headers.get("Cookie", "")
+            text = {
+                "session=alice": "<p>Order DEMO-42: 18 units</p>",
+                "session=bob": "<p>Order DEMO-77: 4 units</p>",
+            }.get(cookie, login)
+            body = f"<!doctype html><title>Orders</title>{text}".encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_POST(self):
+            form = parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode())
+            employee = form.get("employee", [""])[0]
+            if employee not in {"alice", "bob"} or form.get("password") != ["fixture"]:
+                self.send_error(403)
+                return
+            self.send_response(303)
+            self.send_header("Location", "/orders")
+            self.send_header("Set-Cookie", f"session={employee}; HttpOnly; SameSite=Strict")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+    async def verify(url):
+        employees = [
+            (runner.LocalBrowser(tmp_path.resolve() / name), name, expected)
+            for name, expected in (
+                ("alice", "Order DEMO-42: 18 units"),
+                ("bob", "Order DEMO-77: 4 units"),
+            )
+        ]
+        try:
+            for browser, name, expected in employees:
+                await browser.action("open", "", "")
+                assert not (browser.profile / "DevToolsActivePort").exists()
+                result = await browser.action("new_tab", url, "")
+                tab_id = result["tab_id"]
+                client = browser.connection()
+                session = (
+                    await client.send(
+                        "Target.attachToTarget",
+                        {"targetId": tab_id, "flatten": True},
+                    )
+                )["sessionId"]
+                async with asyncio.timeout(8):
+                    while True:
+                        probe = await client.send(
+                            "Runtime.evaluate",
+                            {
+                                "expression": "Boolean(document.querySelector('[name=employee]'))",
+                                "returnByValue": True,
+                            },
+                            session_id=session,
+                        )
+                        if probe["result"].get("value"):
+                            break
+                        await asyncio.sleep(0.05)
+                assert any(
+                    tab["id"] == tab_id and tab["url"] == url for tab in await browser.tabs()
+                )
+                with pytest.raises(runner.BrowserError, match="BROWSER_READ_BLOCKED"):
+                    await browser.action("query", url, tab_id)
+                submitted = await client.send(
+                    "Runtime.evaluate",
+                    {
+                        "expression": f"""
+                    document.querySelector('[name=employee]').value = {json.dumps(name)};
+                    document.querySelector('[name=password]').value = 'fixture';
+                    document.querySelector('form').requestSubmit();
+                """
+                    },
+                    session_id=session,
+                )
+                assert "exceptionDetails" not in submitted
+                async with asyncio.timeout(10):
+                    while True:
+                        await browser.tabs()
+                        try:
+                            await browser.action("prepare_query", url, tab_id)
+                            read = await browser.action("query_prepared", url, tab_id)
+                        except runner.BrowserError as error:
+                            if str(error) != "BROWSER_READ_BLOCKED":
+                                raise
+                            await asyncio.sleep(0.05)
+                        else:
+                            break
+                assert read == {
+                    "title": "Orders",
+                    "url": url,
+                    "text": expected,
+                    "incomplete": False,
+                }
+        finally:
+            for browser, _, _ in employees:
+                await browser.close()
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            asyncio.run(verify(f"http://127.0.0.1:{server.server_port}/orders"))
         finally:
             server.shutdown()
             thread.join()

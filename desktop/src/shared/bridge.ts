@@ -17,6 +17,17 @@ export interface ScopeSelection extends ScopeSession {
   kind: "files" | "directory";
 }
 
+export interface LocalBrowserPage {
+  id: string;
+  title: string;
+  url: string;
+  selection: number;
+}
+
+export interface LocalBrowserRead extends ScopeSession {
+  page: LocalBrowserPage;
+}
+
 export interface ScopeConsumption extends ScopeSession {
   ids: string[];
 }
@@ -54,6 +65,9 @@ export const CHANNELS = {
   createPdf: "colink:local-create-pdf",
   recognizePdf: "colink:local-recognize-pdf",
   openDocx: "colink:local-open-docx",
+  browserOpen: "colink:browser-open",
+  browserList: "colink:browser-list",
+  browserRead: "colink:browser-read",
   connect: "colink:connect",
   setup: "colink:setup",
 } as const;

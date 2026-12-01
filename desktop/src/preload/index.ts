@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer } from "electron";
 import type {
   DocumentCreation,
   LocalArtifact,
+  LocalBrowserRead,
   ScopeConsumption,
   ScopeSelection,
   ScopeSession,
@@ -9,6 +10,14 @@ import type {
 
 // Keep this preload self-contained: sandboxed preload cannot require local modules.
 contextBridge.exposeInMainWorld("colinkDesktop", {
+  localBrowser: {
+    open: (request: ScopeSession) =>
+      ipcRenderer.invoke("colink:browser-open", request),
+    list: (request: ScopeSession) =>
+      ipcRenderer.invoke("colink:browser-list", request),
+    read: (request: LocalBrowserRead) =>
+      ipcRenderer.invoke("colink:browser-read", request),
+  },
   localFiles: {
     select: (request: ScopeSelection) =>
       ipcRenderer.invoke("colink:local-select", request),

@@ -7485,6 +7485,10 @@
     "emptyResult": "模型未返回结果"
   },
   "localBrowser": {
+    "chatPage": "本机网页",
+    "chatLogin": "请在专用浏览器中登录内网并打开业务页面，然后刷新标签页。",
+    "chatPageDisclosure": "发送后，企业模型将读取此网页的可见文字。",
+    "removePage": "移除本机网页",
     "title": "本机浏览器",
     "hint": "请在专用浏览器中自行登录并打开查询页面。返回后刷新标签页，再选择要读取的页面。",
     "connecting": "正在连接桌面客户端…",

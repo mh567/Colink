@@ -29,6 +29,10 @@ const en = {
   ocrName: "Recognized text.txt",
   localNotice:
     "Original files stay on this computer. Model requests use only the text they need.",
+  browserReadTitle: "Read a local web page",
+  browserReadNotice:
+    "Share the visible text from this page with the enterprise model?",
+  browserRead: "Read page",
   fileMenu: "File",
   editMenu: "Edit",
   viewMenu: "View",
@@ -99,6 +103,9 @@ const zh: Record<keyof typeof en, string> = {
   saveOcr: "保存识别结果",
   ocrName: "识别结果.txt",
   localNotice: "原文件保留在本机。调用内网模型时仅发送所需文字。",
+  browserReadTitle: "读取本机网页",
+  browserReadNotice: "允许企业模型读取此网页的可见文字吗？",
+  browserRead: "读取网页",
   fileMenu: "文件",
   editMenu: "编辑",
   viewMenu: "视图",
