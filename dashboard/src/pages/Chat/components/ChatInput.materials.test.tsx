@@ -259,15 +259,21 @@ it.each([
   },
 );
 
-it.each([false, true])(
-  "shows file formats supported by the desktop bridge (PPTX and PDF enabled: %s)",
-  async (formatsEnabled) => {
+it.each([
+  { pptxEnabled: false, pdfEnabled: false },
+  { pptxEnabled: true, pdfEnabled: false },
+  { pptxEnabled: false, pdfEnabled: true },
+  { pptxEnabled: true, pdfEnabled: true },
+])(
+  "shows file formats supported by the desktop bridge (PPTX: $pptxEnabled, PDF: $pdfEnabled)",
+  async ({ pptxEnabled, pdfEnabled }) => {
     window.colinkDesktop = {
       localFiles: {
         ...native,
         createXlsx: vi.fn(),
         openArtifact: vi.fn(),
-        ...(formatsEnabled ? { createPptx: vi.fn(), createPdf: vi.fn() } : {}),
+        ...(pptxEnabled ? { createPptx: vi.fn() } : {}),
+        ...(pdfEnabled ? { createPdf: vi.fn() } : {}),
       },
     };
     render(composer());
@@ -277,8 +283,8 @@ it.each([false, true])(
     const tooltip = await screen.findByRole("tooltip");
     expect(tooltip).toHaveTextContent("DOCX");
     expect(tooltip).toHaveTextContent("XLSX");
-    expect(tooltip.textContent?.includes("PPTX")).toBe(formatsEnabled);
-    expect(tooltip.textContent?.includes("PDF")).toBe(formatsEnabled);
+    expect(tooltip.textContent?.includes("PPTX")).toBe(pptxEnabled);
+    expect(tooltip.textContent?.includes("PDF")).toBe(pdfEnabled);
   },
 );
 

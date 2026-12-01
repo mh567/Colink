@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { lstatSync, writeFileSync } from "node:fs";
+import { lstatSync, promises as fs, writeFileSync } from "node:fs";
 import {
   access,
   mkdir,
@@ -992,6 +992,37 @@ test("clearing while a read awaits verification prevents the text from returning
     local.clear();
     release();
     await assert.rejects(reading, /LOCAL_SCOPE_REVOKED/);
+  }));
+
+test("a cancelled selection never starts reading content after checking file metadata", async (t) =>
+  fixture(async (file) => {
+    const local = new LocalFiles(async () => 7);
+    const [scope] = await local.select(
+      { ...session, kind: "files" },
+      async () => [file],
+    );
+    const openFile = fs.open;
+    let reads = 0;
+    t.mock.method(fs, "open", async (...args: Parameters<typeof fs.open>) => {
+      const handle = await openFile(...args);
+      const statFile = handle.stat.bind(handle);
+      t.mock.method(handle, "stat", async () => {
+        const stat = await statFile();
+        local.clearScopes();
+        return stat;
+      });
+      t.mock.method(handle, "read", () => {
+        reads++;
+        throw new Error("unexpected file content read");
+      });
+      return handle;
+    });
+
+    await assert.rejects(
+      local.consume({ ...session, ids: [scope!.id] }),
+      /LOCAL_SCOPE_REVOKED/,
+    );
+    assert.equal(reads, 0);
   }));
 
 test("a stale authentication failure leaves the new conversation selection usable", async () =>

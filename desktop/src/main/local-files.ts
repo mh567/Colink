@@ -293,6 +293,7 @@ export class LocalFiles {
     )
       fail("LOCAL_SCOPE_UNSAFE_PATH");
     if (stat.isDirectory()) {
+      this.active(generation);
       for (const name of (await readdir(path)).sort())
         await this.collect(scope, join(path, name), files, generation, format);
     } else if (stat.isFile()) {
@@ -490,11 +491,13 @@ export class LocalFiles {
         await this.checkScope(file.scope);
         if ((await realpath(file.path)) !== file.path)
           fail("LOCAL_SCOPE_UNSAFE_PATH");
+        this.active(generation);
         const handle = await open(
           file.path,
           constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0),
         );
         try {
+          this.active(generation);
           const before = await handle.stat();
           if (!sameFile(before, file.stat) || !before.isFile())
             fail("LOCAL_SCOPE_UNSAFE_PATH");
@@ -502,6 +505,7 @@ export class LocalFiles {
           const bytes = Buffer.alloc(before.size + 1);
           let offset = 0;
           while (offset < bytes.length) {
+            this.active(generation);
             const { bytesRead } = await handle.read(
               bytes,
               offset,
@@ -510,8 +514,8 @@ export class LocalFiles {
             );
             if (bytesRead === 0) break;
             offset += bytesRead;
-            this.active(generation);
           }
+          this.active(generation);
           checkSourceSize(offset, format);
           const after = await handle.stat();
           if (
