@@ -316,7 +316,7 @@ export class LocalFiles {
 
   async createArtifact(
     request: ScopeConsumption & Partial<Pick<DocumentCreation, "instruction">>,
-    pick: () => Promise<string | undefined>,
+    pick: (signal: AbortSignal) => Promise<string | undefined>,
     generate: (text: string, signal: AbortSignal) => Promise<Buffer>,
     publish: ArtifactPublisher,
     decode?: (
@@ -346,7 +346,7 @@ export class LocalFiles {
           (scopes.length !== 1 || scopes[0]?.kind !== "file" ||
             !fileActions(scopes[0].path).includes("ocr")))
         fail("LOCAL_SCOPE_UNSUPPORTED_FILE");
-      const path = await pick();
+      const path = await pick(controller.signal);
       this.active(generation);
       if (!path) return null;
       const output = outputSelection(path, format);

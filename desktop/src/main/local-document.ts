@@ -325,16 +325,19 @@ export function recognizePdf(
   request: ScopeConsumption,
   pick: () => Promise<string | undefined>,
 ) {
-  let runtime: Runtime | undefined;
+  let runtime: Promise<Runtime> | undefined;
+  const getRuntime = () => (runtime ??= documentRuntime(portable, "ocr"));
   return local.createArtifact(
     request,
-    pick,
-    async (text) => Buffer.from(`${text}\n`, "utf8"),
-    (...args) => publishDocument(runtime!, ...args),
-    async (bytes, signal) => {
-      runtime = await documentRuntime(portable, "ocr");
-      return (await documentCodec(runtime, "read", bytes, signal)).toString("utf8");
+    async (signal) => {
+      await getRuntime();
+      signal.throwIfAborted();
+      return pick();
     },
+    async (text) => Buffer.from(`${text}\n`, "utf8"),
+    async (...args) => publishDocument(await getRuntime(), ...args),
+    async (bytes, signal) =>
+      (await documentCodec(await getRuntime(), "read", bytes, signal)).toString("utf8"),
     "ocr",
   );
 }

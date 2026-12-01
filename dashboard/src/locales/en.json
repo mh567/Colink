@@ -7802,6 +7802,7 @@
     "createArtifact": "Generate {{format}}",
     "recognizePdf": "Recognize scanned PDF",
     "ocrHint": "Scan recognition keeps the PDF and recognized text on this computer.",
+    "pdfModelHint": "Generating a text PDF sends only the necessary text to the enterprise model.",
     "selectOneScan": "Select one scanned PDF to recognize.",
     "visibleSheets": "Generating XLSX uses visible sheets. Set any sheet you want to include to visible, then save the workbook.",
     "mixedFormats": "Choose files that support the same action. Remove files of a different type to continue.",

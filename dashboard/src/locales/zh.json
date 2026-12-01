@@ -7802,6 +7802,7 @@
     "createArtifact": "生成 {{format}}",
     "recognizePdf": "识别扫描 PDF",
     "ocrHint": "扫描 PDF 和识别结果都保留在本机。",
+    "pdfModelHint": "生成文字 PDF 时，内网模型只接收所需文字。",
     "selectOneScan": "请选择一个扫描 PDF。",
     "visibleSheets": "生成 XLSX 时只读取可见工作表。需要使用隐藏表时，请先将它设为可见并保存工作簿。",
     "mixedFormats": "所选文件没有共同支持的操作，请分开使用。",

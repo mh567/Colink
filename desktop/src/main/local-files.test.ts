@@ -456,25 +456,28 @@ sys.stdout.buffer.write(buffer.getvalue())
     const blank = join(dir, "空白.pdf");
     await writeFile(blank, emptyPdf(false));
     await assert.rejects(run(blank), /LOCAL_OCR_NO_TEXT/);
+    let promptedForSave = false;
     await assert.rejects(
-      recognizePdf(local, dir, await select(), async () => output),
+      recognizePdf(local, dir, await select(), async () => {
+        promptedForSave = true;
+        return output;
+      }),
       /LOCAL_OCR_RUNTIME_MISSING/,
     );
+    assert.equal(promptedForSave, false);
     await assert.rejects(readFile(output), { code: "ENOENT" });
 
     const artifact = await run();
     assert.equal(artifact?.name, "识别结果.txt");
     const text = await readFile(output, "utf8");
-    for (const field of [
-      "采购会议记录",
-      "CL2026",
-      "12500",
-      "张三",
-      "2026年11月20日",
-    ]) {
-      assert.ok(text.includes(field), field);
-    }
+    const pages = text.split(/^--- 第 [12] 页 ---\n/m);
     assert.match(text, /^--- 第 1 页 ---\n[\s\S]+\n--- 第 2 页 ---\n/);
+    assert.equal(pages.length, 3);
+    assert.match(pages[1]!, /^采购会议记录$/m);
+    assert.match(pages[1]!, /^项目编号[:：]\s*CL2026$/m);
+    assert.match(pages[1]!, /^预算金额[:：]\s*12500\s*元$/m);
+    assert.match(pages[2]!, /^负责人[:：]\s*张三$/m);
+    assert.match(pages[2]!, /^交付日期[:：]\s*2026年11月20日$/m);
     await local.openArtifact({ ...session, id: artifact!.id }, async (path) => {
       assert.equal(path, output);
       return "";

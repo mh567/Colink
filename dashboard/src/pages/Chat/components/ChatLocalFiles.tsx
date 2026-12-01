@@ -48,6 +48,7 @@ export default function ChatLocalFiles({
   artifactStatus: "working" | "cancelling" | "cancelled" | "saved" | null;
 }) {
   const { t } = useTranslation();
+  const offersOcr = creationFormats.includes("ocr");
   if (!scopes.length && !busy && !error && !artifacts.length && !artifactStatus)
     return null;
   return (
@@ -77,12 +78,18 @@ export default function ChatLocalFiles({
               </li>
             ))}
           </ul>
-          <p>{t(ocrOnly ? "localFiles.ocrHint" : "localFiles.scopeHint")}</p>
+          <p>
+            {t(
+              ocrOnly || offersOcr
+                ? "localFiles.ocrHint"
+                : "localFiles.scopeHint",
+            )}
+          </p>
           {creationFormats.includes("xlsx") && (
             <p>{t("localFiles.visibleSheets")}</p>
           )}
-          {!ocrOnly && creationFormats.includes("ocr") && (
-            <p>{t("localFiles.ocrHint")}</p>
+          {offersOcr && creationFormats.includes("pdf") && (
+            <p>{t("localFiles.pdfModelHint")}</p>
           )}
           {!busy &&
             creationFormats.map((format) => {

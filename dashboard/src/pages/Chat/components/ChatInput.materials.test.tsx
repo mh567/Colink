@@ -218,7 +218,12 @@ it.each([false, true])(
     const openArtifact = vi.fn().mockResolvedValue(undefined);
     const onSend = vi.fn();
     const path = "/采购/扫描件.pdf";
-    const localFiles = { ...native, recognizePdf, openArtifact };
+    const localFiles = {
+      ...native,
+      createPdf: vi.fn(),
+      recognizePdf,
+      openArtifact,
+    };
     window.colinkDesktop = { localFiles };
     native.select.mockResolvedValueOnce([
       { ...scope, path, name: "扫描件.pdf", actions: ["pdf", "ocr"] },
@@ -227,6 +232,11 @@ it.each([false, true])(
       composer({ onSend, disabled: modelUnavailable, allowLocalOcr: true }),
     );
     await selectLocalFile(path);
+    const modelHint = screen.queryByText(
+      "Generating a text PDF sends only the necessary text to the enterprise model.",
+    );
+    if (modelUnavailable) expect(modelHint).not.toBeInTheDocument();
+    else expect(modelHint).toBeInTheDocument();
     fireEvent.click(
       screen.getByRole("button", { name: "Recognize scanned PDF" }),
     );
