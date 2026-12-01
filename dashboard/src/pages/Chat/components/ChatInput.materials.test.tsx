@@ -212,6 +212,7 @@ it("creates and opens a DOCX from the composer without posting a normal chat tur
 it.each([
   { format: "xlsx", method: "createXlsx" },
   { format: "pptx", method: "createPptx" },
+  { format: "pdf", method: "createPdf" },
 ] as const)(
   "generates and opens a new $format from selected material in the same conversation",
   async ({ format, method }) => {
@@ -258,15 +259,21 @@ it.each([
   },
 );
 
-it.each([false, true])(
-  "shows file formats supported by the desktop bridge (PPTX enabled: %s)",
-  async (pptxEnabled) => {
+it.each([
+  { pptxEnabled: false, pdfEnabled: false },
+  { pptxEnabled: true, pdfEnabled: false },
+  { pptxEnabled: false, pdfEnabled: true },
+  { pptxEnabled: true, pdfEnabled: true },
+])(
+  "shows file formats supported by the desktop bridge (PPTX: $pptxEnabled, PDF: $pdfEnabled)",
+  async ({ pptxEnabled, pdfEnabled }) => {
     window.colinkDesktop = {
       localFiles: {
         ...native,
         createXlsx: vi.fn(),
         openArtifact: vi.fn(),
         ...(pptxEnabled ? { createPptx: vi.fn() } : {}),
+        ...(pdfEnabled ? { createPdf: vi.fn() } : {}),
       },
     };
     render(composer());
@@ -277,8 +284,35 @@ it.each([false, true])(
     expect(tooltip).toHaveTextContent("DOCX");
     expect(tooltip).toHaveTextContent("XLSX");
     expect(tooltip.textContent?.includes("PPTX")).toBe(pptxEnabled);
+    expect(tooltip.textContent?.includes("PDF")).toBe(pdfEnabled);
   },
 );
+
+it("shows a PDF parsing error in the conversation", async () => {
+  const path = "/采购/损坏资料.pdf";
+  window.colinkDesktop = {
+    localFiles: {
+      ...native,
+      createPdf: vi.fn().mockRejectedValue(new Error("LOCAL_PDF_INVALID_FILE")),
+      openArtifact: vi.fn(),
+    },
+  };
+  native.select.mockResolvedValueOnce([
+    { ...scope, path, name: "损坏资料.pdf", actions: ["pdf"] },
+  ]);
+  const onSend = vi.fn();
+  render(composer({ onSend }));
+  await selectLocalFile(path);
+  fireEvent.change(screen.getByRole("textbox"), {
+    target: { value: "整理要点" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Generate PDF" }));
+  expect(
+    await screen.findByText(/Could not read the selected PDF/),
+  ).toBeVisible();
+  expect(onSend).not.toHaveBeenCalled();
+  expect(upload).not.toHaveBeenCalled();
+});
 
 it("names the invalid CSV when the desktop rejects PPTX generation", async () => {
   window.colinkDesktop = {
@@ -320,7 +354,7 @@ it("prompts employees to separate XLSX from document files before proceeding", a
   await selectLocalFile();
 
   expect(screen.getByRole("alert")).toHaveTextContent(
-    "Use XLSX files and other files separately.",
+    "Choose files that support the same action.",
   );
   expect(screen.getByTitle("Send")).toBeDisabled();
   expect(native.consume).not.toHaveBeenCalled();

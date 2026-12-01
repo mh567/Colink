@@ -350,6 +350,12 @@ function registerIPC(): void {
       title: "savePptx",
       name: "pptxName",
     },
+    {
+      format: "pdf",
+      channel: CHANNELS.createPdf,
+      title: "savePdf",
+      name: "pdfName",
+    },
   ] as const) {
     ipcMain.handle(channel, (event, request: DocumentCreation) => {
       sender(event);

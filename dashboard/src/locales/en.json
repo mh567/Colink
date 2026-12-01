@@ -7800,7 +7800,7 @@
     "answerTitle": "Reply from the intranet model",
     "createArtifact": "Generate {{format}}",
     "visibleSheets": "Generating XLSX uses visible sheets. Set any sheet you want to include to visible, then save the workbook.",
-    "mixedFormats": "Use XLSX files and other files separately. Remove one type to continue.",
+    "mixedFormats": "Choose files that support the same action. Remove files of a different type to continue.",
     "documentInstruction": "Enter instructions in the message box (up to 8,000 characters).",
     "cancelDocx": "Cancel generation",
     "openDocx": "Open {{name}}",
@@ -7844,7 +7844,15 @@
       "LOCAL_PPTX_UNSUPPORTED_CHART": "Replace charts with tables in a copy of the presentation and try again.",
       "LOCAL_PPTX_INVALID_REPORT": "The model returned an invalid presentation. Revise the instructions and try again.",
       "LOCAL_PPTX_RUNTIME_MISSING": "PPTX support is missing. Install the complete desktop client.",
-      "LOCAL_PPTX_GENERATION_FAILED": "Could not generate the PPTX. Check the enterprise model or revise the instructions and retry."
+      "LOCAL_PPTX_GENERATION_FAILED": "Could not generate the PPTX. Check the enterprise model or revise the instructions and retry.",
+      "LOCAL_PDF_EXISTS": "The destination already exists. Choose a new filename.",
+      "LOCAL_PDF_SAVE_FAILED": "Could not save the PDF. Check the save location.",
+      "LOCAL_PDF_OPEN_FAILED": "Could not open the PDF. Check the file and your PDF reader.",
+      "LOCAL_PDF_INVALID_FILE": "Could not read the selected PDF. Choose an intact, unencrypted PDF with selectable text.",
+      "LOCAL_PDF_SOURCE_LIMIT": "This PDF exceeds the reading limit. Choose a smaller PDF or split it and try again.",
+      "LOCAL_PDF_RUNTIME_MISSING": "PDF support is missing. Install the complete desktop client.",
+      "LOCAL_PDF_UNSUPPORTED_GLYPH": "The result contains characters the PDF font cannot display. Revise the instructions and retry.",
+      "LOCAL_PDF_GENERATION_FAILED": "Could not generate the PDF. Check the enterprise model or revise the instructions and retry."
     }
   }
 }

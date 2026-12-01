@@ -49,8 +49,9 @@ function hasValidCsvFields(text: string): boolean {
 
 const MAX_FILES = 20;
 const MAX_BYTES = 1024 * 1024;
+export const MAX_PDF_BYTES = 20 * MAX_BYTES;
 const MAX_CHARACTERS = 60_000;
-const LOCAL_FILE_ERROR = /^LOCAL_(SCOPE|DOCX|XLSX|PPTX)_[A-Z_]+$/;
+const LOCAL_FILE_ERROR = /^LOCAL_(SCOPE|DOCX|XLSX|PPTX|PDF)_[A-Z_]+$/;
 const FILE_ACTIONS: Readonly<
   Partial<Record<string, readonly LocalFileAction[]>>
 > = {
@@ -60,6 +61,7 @@ const FILE_ACTIONS: Readonly<
   ".docx": ["docx", "pptx"],
   ".xlsx": ["xlsx"],
   ".pptx": ["pptx"],
+  ".pdf": ["pdf"],
 };
 
 export const localFileExtensions = Object.keys(FILE_ACTIONS).map((ext) =>
@@ -72,6 +74,11 @@ function fileActions(path: string): readonly LocalFileAction[] {
 
 function fail(code: string): never {
   throw new Error(code);
+}
+
+function checkSourceSize(size: number, format?: DocumentFormat): void {
+  if (size > (format === "pdf" ? MAX_PDF_BYTES : MAX_BYTES))
+    fail(format === "pdf" ? "LOCAL_PDF_SOURCE_LIMIT" : "LOCAL_SCOPE_LIMIT");
 }
 
 function validateSession(session: ScopeSession): void {
@@ -286,13 +293,14 @@ export class LocalFiles {
     )
       fail("LOCAL_SCOPE_UNSAFE_PATH");
     if (stat.isDirectory()) {
+      this.active(generation);
       for (const name of (await readdir(path)).sort())
         await this.collect(scope, join(path, name), files, generation, format);
     } else if (stat.isFile()) {
       if (!fileActions(path).includes(format ?? "ask"))
         fail("LOCAL_SCOPE_UNSUPPORTED_FILE");
-      if (stat.size > MAX_BYTES || files.length >= MAX_FILES)
-        fail("LOCAL_SCOPE_LIMIT");
+      if (files.length >= MAX_FILES) fail("LOCAL_SCOPE_LIMIT");
+      checkSourceSize(stat.size, format);
       files.push({ path, scope, stat });
     } else fail("LOCAL_SCOPE_UNSAFE_PATH");
   }
@@ -483,18 +491,21 @@ export class LocalFiles {
         await this.checkScope(file.scope);
         if ((await realpath(file.path)) !== file.path)
           fail("LOCAL_SCOPE_UNSAFE_PATH");
+        this.active(generation);
         const handle = await open(
           file.path,
           constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0),
         );
         try {
+          this.active(generation);
           const before = await handle.stat();
           if (!sameFile(before, file.stat) || !before.isFile())
             fail("LOCAL_SCOPE_UNSAFE_PATH");
-          if (before.size > MAX_BYTES) fail("LOCAL_SCOPE_LIMIT");
-          const bytes = Buffer.alloc(MAX_BYTES + 1);
+          checkSourceSize(before.size, format);
+          const bytes = Buffer.alloc(before.size + 1);
           let offset = 0;
           while (offset < bytes.length) {
+            this.active(generation);
             const { bytesRead } = await handle.read(
               bytes,
               offset,
@@ -503,11 +514,15 @@ export class LocalFiles {
             );
             if (bytesRead === 0) break;
             offset += bytesRead;
-            this.active(generation);
           }
-          if (offset > MAX_BYTES) fail("LOCAL_SCOPE_LIMIT");
+          this.active(generation);
+          checkSourceSize(offset, format);
           const after = await handle.stat();
-          if (after.size !== before.size || after.mtimeMs !== before.mtimeMs)
+          if (
+            offset !== before.size ||
+            after.size !== before.size ||
+            after.mtimeMs !== before.mtimeMs
+          )
             fail("LOCAL_SCOPE_UNSAFE_PATH");
           let content: string;
           const extension = extname(file.path).toLowerCase();

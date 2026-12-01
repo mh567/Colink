@@ -10,6 +10,9 @@ from pathlib import Path
 
 import pytest
 from pypdf import PdfReader, PdfWriter
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.cidfonts import UnicodeCIDFont
+from reportlab.pdfgen import canvas
 
 RUNNER = Path(__file__).resolve().parents[2] / "desktop/pdf/runner.py"
 
@@ -117,6 +120,23 @@ def test_text_with_blank_page_is_allowed():
     code, result = run_worker("read", output.getvalue())
     assert code == 0
     assert "第一页" in result["text"]
+
+
+@pytest.mark.parametrize("font", ["Helvetica", "STSong-Light"])
+def test_whitespace_placeholder_page_does_not_hide_readable_text(font):
+    output = io.BytesIO()
+    pdf = canvas.Canvas(output)
+    pdf.drawString(50, 700, "Page one")
+    pdf.showPage()
+    if font == "STSong-Light":
+        pdfmetrics.registerFont(UnicodeCIDFont(font))
+    pdf.setFont(font, 11)
+    pdf.drawString(50, 50, "  ")
+    pdf.save()
+
+    code, result = run_worker("read", output.getvalue())
+    assert code == 0
+    assert result["text"].strip() == "Page one"
 
 
 def test_long_text_generates_more_than_twenty_pages():
@@ -268,6 +288,7 @@ if sys.argv[1] == 'deep':
         pdf.doForm(previous)
         pdf.endForm()
 pdf.doForm(name)
+pdf.drawString(50, 50, ' ')
 pdf.showPage()
 pdf.save()
 sys.stdout.buffer.write(out.getvalue())

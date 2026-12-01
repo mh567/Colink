@@ -16,7 +16,7 @@ def _enable_api_docs(monkeypatch):
 
 
 @pytest.mark.parametrize("outcome", ["success", "public", "disabled", "other-user"])
-@pytest.mark.parametrize("extension", ["docx", "xlsx", "pptx"])
+@pytest.mark.parametrize("extension", ["docx", "xlsx", "pptx", "pdf"])
 async def test_local_document_uses_only_the_active_intranet_model(
     env, monkeypatch, outcome, extension
 ):
@@ -75,6 +75,8 @@ async def test_local_document_uses_only_the_active_intranet_model(
             assert '{"formula":"SUM(B2:B3)"}' in model.call_args.kwargs["system"]
         if extension == "pptx":
             assert '{"slides":[' in model.call_args.kwargs["system"]
+        if extension == "pdf":
+            assert "as plain text" in model.call_args.kwargs["system"]
         assert model.call_args.kwargs["pin_ip"] == "10.20.30.40"
         assert "tools" not in model.call_args.kwargs
         specification = await client.get("/api/openapi.json")

@@ -33,8 +33,16 @@ def _has_unreadable_content(content, resources, reader, depth=0) -> bool:
         raise PdfError("PDF_INVALID_SOURCE")
     resources = resources.get_object() if hasattr(resources, "get_object") else resources
     for operands, operator in ContentStream(content, reader).operations:
-        if operator in {b"Tj", b"TJ", b"'", b'"', b"INLINE IMAGE"}:
+        if operator == b"INLINE IMAGE":
             return True
+        if operator in {b"Tj", b"TJ", b"'", b'"'}:
+            fragments = operands[-1] if operator == b"TJ" else operands[-1:]
+            if any(
+                not isinstance(fragment, (int, float))
+                and (not isinstance(fragment, str) or fragment.strip())
+                for fragment in fragments
+            ):
+                return True
         if operator == b"Do":
             obj = resources["/XObject"][operands[0]].get_object()
             if obj.get("/Subtype") == "/Image":

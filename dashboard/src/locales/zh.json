@@ -7800,7 +7800,7 @@
     "answerTitle": "内网模型回复",
     "createArtifact": "生成 {{format}}",
     "visibleSheets": "生成 XLSX 时只读取可见工作表。需要使用隐藏表时，请先将它设为可见并保存工作簿。",
-    "mixedFormats": "请分开使用 XLSX 和其他文件，移除其中一类后继续。",
+    "mixedFormats": "所选文件没有共同支持的操作，请分开使用。",
     "documentInstruction": "请在输入框填写不超过 8,000 字的生成要求。",
     "cancelDocx": "取消生成",
     "openDocx": "打开 {{name}}",
@@ -7844,7 +7844,15 @@
       "LOCAL_PPTX_UNSUPPORTED_CHART": "请在演示文稿副本中用表格替换图表后重试。",
       "LOCAL_PPTX_INVALID_REPORT": "模型返回的演示文稿格式无效，请调整生成要求后重试。",
       "LOCAL_PPTX_RUNTIME_MISSING": "缺少 PPTX 所需的运行环境，请安装完整客户端。",
-      "LOCAL_PPTX_GENERATION_FAILED": "无法生成 PPTX，请检查企业内网模型或调整生成要求后重试。"
+      "LOCAL_PPTX_GENERATION_FAILED": "无法生成 PPTX，请检查企业内网模型或调整生成要求后重试。",
+      "LOCAL_PDF_EXISTS": "目标文件已存在，请选择新文件名。",
+      "LOCAL_PDF_SAVE_FAILED": "无法保存 PDF，请核对保存位置。",
+      "LOCAL_PDF_OPEN_FAILED": "无法打开 PDF，请检查文件和 PDF 阅读器。",
+      "LOCAL_PDF_INVALID_FILE": "无法读取所选 PDF，请选择完整、未加密且含有可选文字的 PDF。",
+      "LOCAL_PDF_SOURCE_LIMIT": "所选 PDF 超出读取上限，请选择更小的 PDF 或拆分后重试。",
+      "LOCAL_PDF_RUNTIME_MISSING": "缺少 PDF 所需的运行环境，请安装完整客户端。",
+      "LOCAL_PDF_UNSUPPORTED_GLYPH": "结果含有 PDF 字体无法显示的字符，请调整生成要求后重试。",
+      "LOCAL_PDF_GENERATION_FAILED": "无法生成 PDF，请检查企业内网模型或调整生成要求后重试。"
     }
   }
 }

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { lstatSync, writeFileSync } from "node:fs";
+import { lstatSync, promises as fs, writeFileSync } from "node:fs";
 import {
   access,
   mkdir,
@@ -11,11 +11,12 @@ import {
   rename,
   rm,
   symlink,
+  truncate,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import {
   documentCodec,
   documentRuntime,
@@ -366,7 +367,7 @@ test("PPTX reads valid CSV without changing quotes, multiline cells or rows", as
   });
 });
 
-test("portable PPTX processing saves editable content and rejects slides with charts", async (t) => {
+async function testPortableRoot(t: TestContext) {
   const platform = process.platform === "win32" ? "windows" : process.platform;
   const arch = process.arch === "x64" ? "amd64" : process.arch;
   const portable =
@@ -379,6 +380,12 @@ test("portable PPTX processing saves editable content and rejects slides with ch
     t.skip("requires a built portable runtime or COLINK_TEST_PORTABLE");
     return;
   }
+  return portable;
+}
+
+test("portable PPTX processing saves editable content and rejects slides with charts", async (t) => {
+  const portable = await testPortableRoot(t);
+  if (!portable) return;
   const runtime = await documentRuntime(portable, "pptx");
   const slide = { title: "验收进展", bullets: ["本周完成 12 项"] };
   const report = Buffer.from(JSON.stringify({ slides: [slide] }));
@@ -480,6 +487,155 @@ deck.save(sys.stdout.buffer)
         "验收汇报.pptx",
       ].sort(),
     );
+  });
+});
+
+test("portable PDF processing reads and saves Chinese text within the selected scope", async (t) => {
+  const portable = await testPortableRoot(t);
+  if (!portable) return;
+  const runtime = await documentRuntime(portable, "pdf");
+  const runPython = (script: string, input?: Buffer) =>
+    execFileSync(runtime.executable, ["-I", "-B", "-c", script], {
+      cwd: runtime.cwd,
+      input,
+      timeout: 15_000,
+      maxBuffer: 2 * 1024 * 1024,
+      windowsHide: true,
+    });
+  const original = runPython(`
+import sys
+sys.path.insert(0, "packages")
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.cidfonts import UnicodeCIDFont
+from reportlab.pdfgen import canvas
+pdfmetrics.registerFont(UnicodeCIDFont("STSong-Light"))
+pdf = canvas.Canvas(sys.stdout.buffer, invariant=1)
+pdf.setSubject("x" * 1024 * 1024)
+pdf.setFont("STSong-Light", 11)
+pdf.drawString(50, 700, "验收记录")
+pdf.drawString(50, 680, "本周完成 12 项。")
+pdf.save()
+`);
+  assert.ok(original.length > 1024 * 1024);
+  const tooManyPages = runPython(`
+import io, sys
+sys.path.insert(0, "packages")
+from pypdf import PdfWriter
+pdf = PdfWriter()
+for _ in range(21):
+    pdf.add_blank_page(width=595, height=842)
+output = io.BytesIO()
+pdf.write(output)
+sys.stdout.buffer.write(output.getvalue())
+`);
+  await fixture(async (_file, dir) => {
+    const source = join(dir, "原始记录.pdf");
+    const damaged = join(dir, "损坏记录.pdf");
+    const oversized = join(dir, "超大资料.pdf");
+    const long = join(dir, "超页资料.pdf");
+    const output = join(dir, "验收摘要.pdf");
+    const invalid = Buffer.from("%PDF-1.4\ntruncated");
+    await writeFile(source, original);
+    await writeFile(damaged, invalid);
+    await writeFile(oversized, "");
+    await truncate(oversized, 20 * 1024 * 1024 + 1);
+    await writeFile(long, tooManyPages);
+    const local = new LocalFiles(async () => 7);
+    let modelCalls = 0;
+    const create = (
+      ids: string[],
+      destination = output,
+      beforeSave?: () => Promise<void>,
+    ) =>
+      local.createArtifact(
+        { ...session, ids, instruction: "汇总验收数量" },
+        async () => destination,
+        async (text, taskSignal) => {
+          modelCalls++;
+          assert.equal(text, "验收记录\n本周完成 12 项。");
+          await beforeSave?.();
+          return documentCodec(
+            runtime,
+            "write",
+            Buffer.from("验收摘要：12 项。"),
+            taskSignal,
+          );
+        },
+        (...args) => publishDocument(runtime, ...args),
+        async (bytes, taskSignal, format) =>
+          (
+            await documentCodec(runtime, "read", bytes, taskSignal, format)
+          ).toString(),
+        "pdf",
+      );
+    const select = async (path: string) => {
+      const scopes = await local.select({ ...session, kind: "files" }, async () => [
+        path,
+      ]);
+      assert.deepEqual(scopes[0]?.actions, ["pdf"]);
+      return [scopes[0]!.id];
+    };
+
+    await assert.rejects(create(["unselected"]), /LOCAL_SCOPE_REVOKED/);
+    await assert.rejects(create(await select(damaged)), /LOCAL_PDF_INVALID_FILE/);
+    await assert.rejects(
+      create(await select(oversized)),
+      /LOCAL_PDF_SOURCE_LIMIT/,
+    );
+    await assert.rejects(create(await select(long)), /LOCAL_PDF_SOURCE_LIMIT/);
+    await assert.rejects(create(await select(source), source), /LOCAL_PDF_EXISTS/);
+    assert.equal(modelCalls, 0);
+    await assert.rejects(readFile(output), { code: "ENOENT" });
+
+    const ids = await select(source);
+    const artifact = await create(ids);
+    assert.equal(artifact?.name, "验收摘要.pdf");
+    await local.openArtifact({ ...session, id: artifact!.id }, async (path) => {
+      assert.equal(path, output);
+      return "";
+    });
+    const saved = await readFile(output);
+    assert.equal(
+      runPython(
+        `
+import io, sys
+sys.path.insert(0, "packages")
+from pypdf import PdfReader
+page, = PdfReader(io.BytesIO(sys.stdin.buffer.read()), strict=True).pages
+fonts = page["/Resources"]["/Font"].values()
+assert any("/FontFile2" in font.get_object().get("/FontDescriptor", {}) for font in fonts)
+sys.stdout.buffer.write(page.extract_text().strip().encode("utf-8"))
+`,
+        saved,
+      ).toString(),
+      "验收摘要：12 项。",
+    );
+    await assert.rejects(create(ids), /LOCAL_SCOPE_REVOKED/);
+    await assert.rejects(create(await select(source)), /LOCAL_PDF_EXISTS/);
+    assert.equal(modelCalls, 1);
+    assert.deepEqual(await readFile(source), original);
+    assert.deepEqual(await readFile(damaged), invalid);
+    assert.deepEqual(await readFile(output), saved);
+
+    const raced = join(dir, "同时创建.pdf");
+    await assert.rejects(
+      create(await select(source), raced, () => writeFile(raced, original)),
+      /LOCAL_PDF_EXISTS/,
+    );
+    assert.deepEqual(await readFile(raced), original);
+
+    const chosenDir = join(dir, "选定目录");
+    await mkdir(chosenDir);
+    const escaped = join(chosenDir, "范围外.pdf");
+    await assert.rejects(
+      create(await select(source), escaped, async () => {
+        await rename(chosenDir, join(dir, "原选定目录"));
+        await mkdir(chosenDir);
+      }),
+      /LOCAL_SCOPE_UNSAFE_PATH/,
+    );
+    await assert.rejects(readFile(escaped), { code: "ENOENT" });
+    assert.deepEqual(await readdir(join(dir, "原选定目录")), []);
   });
 });
 
@@ -836,6 +992,37 @@ test("clearing while a read awaits verification prevents the text from returning
     local.clear();
     release();
     await assert.rejects(reading, /LOCAL_SCOPE_REVOKED/);
+  }));
+
+test("a cancelled selection never starts reading content after checking file metadata", async (t) =>
+  fixture(async (file) => {
+    const local = new LocalFiles(async () => 7);
+    const [scope] = await local.select(
+      { ...session, kind: "files" },
+      async () => [file],
+    );
+    const openFile = fs.open;
+    let reads = 0;
+    t.mock.method(fs, "open", async (...args: Parameters<typeof fs.open>) => {
+      const handle = await openFile(...args);
+      const statFile = handle.stat.bind(handle);
+      t.mock.method(handle, "stat", async () => {
+        const stat = await statFile();
+        local.clearScopes();
+        return stat;
+      });
+      t.mock.method(handle, "read", () => {
+        reads++;
+        throw new Error("unexpected file content read");
+      });
+      return handle;
+    });
+
+    await assert.rejects(
+      local.consume({ ...session, ids: [scope!.id] }),
+      /LOCAL_SCOPE_REVOKED/,
+    );
+    assert.equal(reads, 0);
   }));
 
 test("a stale authentication failure leaves the new conversation selection usable", async () =>
