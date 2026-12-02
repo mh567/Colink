@@ -335,6 +335,7 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
       handleDragOver,
       handleDrop,
     } = useChatAttachments(agentId, { threadId, confirmUpload });
+    const pageHasAttachments = Boolean(localFiles.page && attachments.length);
     const handleNewChat = () => {
       uploadDialog.current?.destroy();
       clearAttachments();
@@ -671,6 +672,7 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
           attachments.length === 0 &&
           localFiles.scopes.length === 0) ||
         (localFiles.page && !trimmed) ||
+        pageHasAttachments ||
         disabled ||
         uploading ||
         localFiles.busy
@@ -757,6 +759,7 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
       uploading,
       localFiles,
       hasLocalMaterial,
+      pageHasAttachments,
       onSend,
       onQueue,
       disabled,
@@ -962,6 +965,7 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
     const canSend = Boolean(
       (text.trim() || attachments.length > 0 || localFiles.scopes.length > 0) &&
         (!localFiles.page || text.trim()) &&
+        !pageHasAttachments &&
         (localFiles.canAsk ||
           (clientSlashAction && clientSlashAction !== "none")) &&
         !disabled &&
@@ -1032,9 +1036,12 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
               pages={localFiles.browserPages}
               error={localFiles.browserError}
               busy={localFiles.busy}
+              hasAttachments={pageHasAttachments}
               browse={localFiles.browse}
               onCancel={localFiles.closeBrowserPicker}
-              onChoose={(page) => void localFiles.choosePage(page)}
+              onChoose={(page, activate) =>
+                void localFiles.choosePage(page, activate)
+              }
               onRemove={localFiles.removePage}
             />
           )}

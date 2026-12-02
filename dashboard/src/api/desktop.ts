@@ -33,6 +33,9 @@ export interface LocalBrowserPage {
 interface DesktopLocalBrowser {
   open(request: LocalFileIdentity): Promise<void>;
   list(request: LocalFileIdentity): Promise<LocalBrowserPage[]>;
+  activate?(
+    request: LocalFileIdentity & { page: LocalBrowserPage },
+  ): Promise<void>;
   read(
     request: LocalFileIdentity & { page: LocalBrowserPage },
   ): Promise<{ text: string; incomplete: boolean } | null>;

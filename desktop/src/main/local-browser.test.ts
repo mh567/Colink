@@ -68,7 +68,7 @@ test("reads only the listed page after confirmation and never reads for a differ
   );
   assert.deepEqual(
     commands.map(({ action }) => action),
-    ["open", "list", "prepare_query"],
+    ["open", "list", "prepare_query", "discard_query"],
   );
   assert.deepEqual(
     await browser.read({ ...scope, page: selected }, async () => true),
@@ -99,6 +99,20 @@ test("rechecks authorization after confirmation before reading page text", async
     ["open", "list", "prepare_query"],
   );
   assert.equal(stopped(), 1);
+});
+
+test("activation targets only the listed tab of the current conversation", async () => {
+  const { browser, commands } = fixture();
+  await browser.open(scope);
+  const [selected] = await browser.list(scope);
+  await assert.rejects(
+    browser.activate({ ...scope, conversationId: "another", page: selected }),
+    /BROWSER_READ_BLOCKED/,
+  );
+  await browser.activate({ ...scope, page: selected });
+  assert.deepEqual(commands.slice(2), [
+    { action: "activate_query", tab_id: page.id, url: page.url },
+  ]);
 });
 
 test("waits for the previous employee's browser to close before opening another", async () => {

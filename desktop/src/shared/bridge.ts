@@ -67,6 +67,7 @@ export const CHANNELS = {
   openDocx: "colink:local-open-docx",
   browserOpen: "colink:browser-open",
   browserList: "colink:browser-list",
+  browserActivate: "colink:browser-activate",
   browserRead: "colink:browser-read",
   connect: "colink:connect",
   setup: "colink:setup",

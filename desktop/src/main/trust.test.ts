@@ -94,3 +94,28 @@ test("session verification uses the server identity and checks agent and existin
     );
   }
 });
+
+test("browser permission must be granted by the server before verifying the conversation", async () => {
+  let permissions: unknown = ["local_browser"];
+  const paths: string[] = [];
+  const request: typeof fetch = async (input) => {
+    const path = new URL(String(input)).pathname;
+    paths.push(path);
+    return Response.json(path === "/api/auth/me" ? { id: 12, permissions } : {});
+  };
+  const verify = () =>
+    verifySession(
+      "https://colink.example.com/",
+      { accessToken: "valid-token", agentId: "allowed", conversationId: "mine" },
+      request,
+      "local_browser",
+    );
+  assert.equal(await verify(), 12);
+  assert.equal(paths.at(-1), "/api/agents/allowed/threads/mine/history");
+  for (const denied of [[], ["other_permission"], "local_browser", undefined]) {
+    paths.length = 0;
+    permissions = denied;
+    await assert.rejects(verify(), /LOCAL_SCOPE_AUTH_FAILED/);
+    assert.deepEqual(paths, ["/api/auth/me"]);
+  }
+});

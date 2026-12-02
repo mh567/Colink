@@ -1098,6 +1098,34 @@ def test_prepared_query_reads_the_selected_document_once(runner, browser, tmp_pa
     assert second_read == {"error": "BROWSER_READ_BLOCKED"}
 
 
+def test_prepared_query_rejects_updated_visible_text(runner, browser, tmp_path):
+    async def verify():
+        local = runner.LocalBrowser(tmp_path.resolve() / "profile")
+        try:
+            await local.action("open", "", "")
+            assert await local.action("prepare_query", _ORDERS, "A") == {}
+            browser.text = "Order status updated"
+            with pytest.raises(runner.BrowserError, match="BROWSER_READ_BLOCKED"):
+                await local.action("query_prepared", _ORDERS, "A")
+        finally:
+            await local.close()
+
+    asyncio.run(verify())
+
+
+def test_activates_the_matching_listed_tab_without_reading(runner, browser, tmp_path):
+    browser.pages["B"] = f"{_ORDERS}?record=2"
+    _, result = _request(
+        runner,
+        tmp_path,
+        {"action": "open"},
+        {"action": "activate_query", "tab_id": "B", "url": _ORDERS},
+    )
+    assert result == {}
+    assert ("Target.activateTarget", {"targetId": "B"}) in browser.commands
+    assert not any(method == "Runtime.evaluate" for method, _ in browser.commands)
+
+
 @pytest.mark.live
 @pytest.mark.skipif(
     not os.environ.get("COLINK_TEST_BROWSER"),
@@ -1122,8 +1150,8 @@ def test_local_browser_login_isolated_and_only_visible_text_is_read(runner, tmp_
         def do_GET(self):
             cookie = self.headers.get("Cookie", "")
             text = {
-                "session=alice": "<p>Order DEMO-42: 18 units</p>",
-                "session=bob": "<p>Order DEMO-77: 4 units</p>",
+                "fixture_identity=a": "<p>Order DEMO-42: 18 units</p>",
+                "fixture_identity=b": "<p>Order DEMO-77: 4 units</p>",
             }.get(cookie, login)
             body = f"<!doctype html><title>Orders</title>{text}".encode()
             self.send_response(200)
@@ -1140,7 +1168,14 @@ def test_local_browser_login_isolated_and_only_visible_text_is_read(runner, tmp_
                 return
             self.send_response(303)
             self.send_header("Location", "/orders")
-            self.send_header("Set-Cookie", f"session={employee}; HttpOnly; SameSite=Strict")
+            if employee == "alice":
+                self.send_header(
+                    "Set-Cookie", "fixture_identity=a; Secure; HttpOnly; SameSite=Strict"
+                )
+            else:
+                self.send_header(
+                    "Set-Cookie", "fixture_identity=b; Secure; HttpOnly; SameSite=Strict"
+                )
             self.send_header("Content-Length", "0")
             self.end_headers()
 

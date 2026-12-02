@@ -276,6 +276,101 @@ it("answers from the explicitly chosen local browser page in the composer", asyn
   expect(onSend).not.toHaveBeenCalled();
 });
 
+it("blocks a web page question until ordinary attachments are removed", async () => {
+  const page = {
+    id: "tab-1",
+    title: "Inventory",
+    url: "https://inventory.example.test/orders",
+    selection: 1,
+  };
+  const browser = {
+    list: vi.fn().mockResolvedValue([page]),
+    read: vi.fn().mockResolvedValue({ text: "18 units", incomplete: false }),
+  };
+  Object.assign(window.colinkDesktop!, { localBrowser: browser });
+  render(composer({ initialText: "How many units are available?" }));
+  pasteAttachment();
+  const dialog = await screen.findByRole("dialog");
+  fireEvent.click(
+    within(dialog).getByRole("button", { name: "Send attachment" }),
+  );
+  await screen.findByText("agenda.txt");
+  fireEvent.click(screen.getByRole("button", { name: "Use on this computer" }));
+  fireEvent.click(
+    await screen.findByRole("menuitem", { name: "Local web page" }),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Refresh tabs" }));
+  fireEvent.click(await screen.findByRole("button", { name: /Inventory/ }));
+  await screen.findByRole("region", { name: "Local web page" });
+  expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
+  fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
+  expect(browser.read).not.toHaveBeenCalled();
+  expect(localQuestion).not.toHaveBeenCalled();
+  const attachment = screen.getByText("agenda.txt");
+  const remove =
+    attachment.parentElement?.parentElement?.querySelector("button");
+  expect(remove).not.toBeNull();
+  fireEvent.click(remove!);
+  fireEvent.click(screen.getByRole("button", { name: "Send" }));
+  expect(await screen.findByText("Private reply")).toBeInTheDocument();
+  expect(localQuestion.mock.calls[0]?.[0]).toMatchObject({ attachments: [] });
+});
+
+it("opens the actual browser tab when choosing between identical labels", async () => {
+  const page = {
+    id: "tab-1",
+    title: "Inventory",
+    url: "https://inventory.example.test/orders",
+    selection: 1,
+  };
+  const secondPage = { ...page, id: "tab-2" };
+  let finishActivation!: () => void;
+  const browser = {
+    list: vi.fn().mockResolvedValue([page, secondPage]),
+    activate: vi.fn().mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          finishActivation = resolve;
+        }),
+    ),
+  };
+  Object.assign(window.colinkDesktop!, { localBrowser: browser });
+  render(composer());
+  fireEvent.click(screen.getByRole("button", { name: "Use on this computer" }));
+  fireEvent.click(
+    await screen.findByRole("menuitem", { name: "Local web page" }),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Refresh tabs" }));
+  fireEvent.click(
+    await screen.findByRole("button", { name: /Tab 2: Inventory/ }),
+  );
+  await waitFor(() => expect(browser.activate).toHaveBeenCalledTimes(1));
+  const picker = screen.getByRole("dialog");
+  expect(within(picker).queryByRole("button", { name: "Close" })).toBeNull();
+  expect(screen.queryByRole("region", { name: "Local web page" })).toBeNull();
+  await act(async () => finishActivation());
+  await screen.findByRole("region", { name: "Local web page" });
+  expect(browser.activate).toHaveBeenCalledWith(
+    expect.objectContaining({ page: secondPage }),
+  );
+});
+
+it("guides an unauthorized employee to verify their account permission", async () => {
+  const browser = {
+    list: vi.fn().mockRejectedValue(new Error("BROWSER_NOT_AUTHORIZED")),
+  };
+  Object.assign(window.colinkDesktop!, { localBrowser: browser });
+  render(composer());
+  fireEvent.click(screen.getByRole("button", { name: "Use on this computer" }));
+  fireEvent.click(
+    await screen.findByRole("menuitem", { name: "Local web page" }),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Refresh tabs" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    /sign-in and account permissions/i,
+  );
+});
+
 it("creates and opens a DOCX from the composer without posting a normal chat turn", async () => {
   const onSend = vi.fn();
   render(composer({ onSend }));

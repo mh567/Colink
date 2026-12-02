@@ -27,8 +27,10 @@ ACTIONS = {
     "select_tab": {"tab_id"},
     "close_tab": {"tab_id"},
     "query": {"tab_id", "url"},
+    "activate_query": {"tab_id", "url"},
     "prepare_query": {"tab_id", "url"},
     "query_prepared": {"tab_id", "url"},
+    "discard_query": set(),
     "capture": {"tab_id", "url"},
     "forms": {"tab_id", "url"},
     "form_snapshot": {"tab_id", "url", "form_id", "submit_id"},
@@ -722,6 +724,9 @@ class PageSession:
     async def send(self, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
         return await self.client.send(method, params, session_id=self.session_id)
 
+    async def frame(self) -> dict[str, Any]:
+        return (await self.send("Page.getFrameTree"))["frameTree"]["frame"]
+
 
 class FormSession(PageSession):
     def __init__(self, client: PipeClient, session_id: str, tab_id: str, source: str):
@@ -731,9 +736,6 @@ class FormSession(PageSession):
         self.loader = ""
         self.object_id = ""
         self.snapshot: tuple[str, str, str] | None = None
-
-    async def frame(self) -> dict[str, Any]:
-        return (await self.send("Page.getFrameTree"))["frameTree"]["frame"]
 
     async def start(self) -> None:
         frame = await self.frame()
@@ -838,7 +840,7 @@ class LocalBrowser:
         self.listed_urls: dict[str, str] = {}
         self.form_session: FormSession | None = None
         self.prepared: tuple[Any, ...] | None = None
-        self.prepared_query: tuple[str, str, str] | None = None
+        self.prepared_query: tuple[str, str, str, dict[str, Any]] | None = None
 
     async def start(self) -> None:
         if (
@@ -949,6 +951,16 @@ class LocalBrowser:
                 return tab
         raise BrowserError("BROWSER_TAB_NOT_FOUND")
 
+    async def listed_source(self, tab_id: str, expected: str) -> str:
+        source = (await self.selected_tab(tab_id))["url"]
+        if (
+            not expected
+            or display_url(source) != expected
+            or self.listed_urls.get(tab_id) != source
+        ):
+            raise BrowserError("BROWSER_READ_BLOCKED")
+        return source
+
     async def inspect(
         self, tab_id: str, expected: str, *, capture: bool, action: str = ""
     ) -> dict[str, Any]:
@@ -957,14 +969,7 @@ class LocalBrowser:
         from octop_browser.dom.refs import RefCache
 
         expected = display_url(expected)
-        source = (await self.selected_tab(tab_id))["url"]
-        if (
-            not expected
-            or display_url(source) != expected
-            or self.listed_urls.get(tab_id) != source
-        ):
-            raise BrowserError("BROWSER_READ_BLOCKED")
-
+        source = await self.listed_source(tab_id, expected)
         client = self.connection()
         session_id = ""
         try:
@@ -974,15 +979,14 @@ class LocalBrowser:
             page = PageSession(client, session_id)
             loader = None
             if action in {"prepare_query", "query_prepared"}:
-                frame = (await page.send("Page.getFrameTree"))["frameTree"]["frame"]
+                frame = await page.frame()
                 loader = frame.get("loaderId")
                 if not loader or display_url(frame["url"]) != expected:
                     raise BrowserError("BROWSER_READ_BLOCKED")
-                selection = (tab_id, source, loader)
-                if action == "prepare_query":
-                    self.prepared_query = selection
-                    return {}
-                if self.prepared_query != selection:
+                if action == "query_prepared" and (
+                    self.prepared_query is None
+                    or self.prepared_query[:3] != (tab_id, source, loader)
+                ):
                     raise BrowserError("BROWSER_READ_BLOCKED")
             context, before = await self.wait_for_page(page, source, capture=capture, loader=loader)
             reply = {"title": before["title"][:512], "url": expected}
@@ -1015,11 +1019,19 @@ class LocalBrowser:
             ):
                 raise BrowserError("BROWSER_READ_BLOCKED")
             if loader is not None:
-                frame = (await page.send("Page.getFrameTree"))["frameTree"]["frame"]
+                frame = await page.frame()
                 if frame.get("loaderId") != loader:
                     raise BrowserError("BROWSER_READ_BLOCKED")
             if not capture:
                 reply["incomplete"] |= after["opaqueFrame"]
+            if loader is not None:
+                # Keep the proposed model input inside the worker until desktop approval.
+                selection = (tab_id, source, loader, reply)
+                if action == "prepare_query":
+                    self.prepared_query = selection
+                    return {}
+                if self.prepared_query != selection:
+                    raise BrowserError("BROWSER_READ_BLOCKED")
             return reply
         except (CDPSessionError, TimeoutError):
             raise BrowserError("BROWSER_READ_BLOCKED") from None
@@ -1034,7 +1046,7 @@ class LocalBrowser:
         # The target list can expose the requested address before the renderer commits it.
         async with asyncio.timeout(3):
             while True:
-                frame = (await page.send("Page.getFrameTree"))["frameTree"]["frame"]
+                frame = await page.frame()
                 if frame["url"] not in {"", "about:blank"}:
                     if display_url(frame["url"]) != display_url(source) or (
                         loader is not None and frame.get("loaderId") != loader
@@ -1176,6 +1188,8 @@ class LocalBrowser:
     async def action(self, name: str, url: str, tab_id: str, **kwargs: Any) -> dict[str, Any]:
         if name != "query_prepared":
             self.prepared_query = None
+        if name == "discard_query":
+            return {}
         if not name.endswith(("upload", "download")):
             self.prepared = None
         if name == "close":
@@ -1188,6 +1202,10 @@ class LocalBrowser:
                 "Target.createTarget", {"url": url or "about:blank"}
             )
             return {"tabs": await self.tabs(), "tab_id": created["targetId"]}
+        if name == "activate_query":
+            await self.listed_source(tab_id, display_url(url))
+            await self.connection().send("Target.activateTarget", {"targetId": tab_id})
+            return {}
         if name in {"select_tab", "close_tab"}:
             await self.selected_tab(tab_id)
             if self.form_session is not None and (name == "close_tab") == (
@@ -1244,7 +1262,7 @@ class LocalBrowser:
             )["sessionId"]
             page = PageSession(client, session_id)
             context, before = await self.wait_for_page(page, source, capture=False)
-            frame = (await page.send("Page.getFrameTree"))["frameTree"]["frame"]["id"]
+            frame = (await page.frame())["id"]
             if kind == "upload":
                 selector = selector or 'input[type="file"]'
                 result = await page.send(

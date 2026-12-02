@@ -469,6 +469,10 @@ function registerIPC(): void {
     sender(event);
     return browser.list(request);
   });
+  ipcMain.handle(CHANNELS.browserActivate, (event, request: LocalBrowserRead) => {
+    sender(event);
+    return browser.activate(request);
+  });
   ipcMain.handle(CHANNELS.browserRead, (event, request: LocalBrowserRead) => {
     sender(event);
     return browser.read(request, async (page) => {

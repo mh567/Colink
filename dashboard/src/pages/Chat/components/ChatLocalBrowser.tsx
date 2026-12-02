@@ -10,6 +10,7 @@ export default function ChatLocalBrowser({
   pages,
   error,
   busy,
+  hasAttachments,
   browse,
   onCancel,
   onChoose,
@@ -20,12 +21,17 @@ export default function ChatLocalBrowser({
   pages: LocalBrowserPage[] | null;
   error: string | null;
   busy: boolean;
+  hasAttachments: boolean;
   browse: (action: "open" | "list") => Promise<void>;
   onCancel: () => void;
-  onChoose: (page: LocalBrowserPage) => void;
+  onChoose: (page: LocalBrowserPage, activate: boolean) => void;
   onRemove: () => void;
 }) {
   const { t } = useTranslation();
+  const urlCounts = new Map<string, number>();
+  for (const item of pages ?? [])
+    urlCounts.set(item.url, (urlCounts.get(item.url) ?? 0) + 1);
+  const hasDuplicateUrls = urlCounts.size < (pages?.length ?? 0);
   return (
     <>
       {page && (
@@ -46,13 +52,24 @@ export default function ChatLocalBrowser({
               </button>
             </li>
           </ul>
-          <p>{t("localBrowser.chatPageDisclosure")}</p>
+          <p role={hasAttachments ? "status" : undefined}>
+            {t(
+              hasAttachments
+                ? "localBrowser.removeChatAttachments"
+                : "localBrowser.chatPageDisclosure",
+            )}
+          </p>
         </section>
       )}
       <Modal
         title={t("localBrowser.chatPage")}
         open={open}
-        onCancel={onCancel}
+        onCancel={() => {
+          if (!busy) onCancel();
+        }}
+        closable={!busy}
+        keyboard={!busy}
+        maskClosable={!busy}
         footer={null}
       >
         <p>{t("localBrowser.chatLogin")}</p>
@@ -75,25 +92,42 @@ export default function ChatLocalBrowser({
         {error && <p role="alert">{error}</p>}
         {pages?.length === 0 && <p role="status">{t("localBrowser.noTabs")}</p>}
         {pages && pages.length > 0 && (
-          <ul
-            style={{ maxHeight: 240, overflow: "auto", paddingInlineStart: 20 }}
-          >
-            {pages.map((item) => (
-              <li key={item.id}>
-                <Button
-                  type="link"
-                  disabled={busy}
-                  onClick={() => onChoose(item)}
-                  title={item.url}
-                  style={{ maxWidth: "100%" }}
-                >
-                  <Typography.Text ellipsis>
-                    {item.title ? `${item.title} (${item.url})` : item.url}
-                  </Typography.Text>
-                </Button>
-              </li>
-            ))}
-          </ul>
+          <>
+            {hasDuplicateUrls && <p>{t("localBrowser.checkMatchingTabs")}</p>}
+            <ul
+              style={{
+                maxHeight: 240,
+                overflow: "auto",
+                paddingInlineStart: 20,
+              }}
+            >
+              {pages.map((item, index) => {
+                const activate = (urlCounts.get(item.url) ?? 0) > 1;
+                const label = item.title
+                  ? `${item.title} (${item.url})`
+                  : item.url;
+                const tabLabel = activate
+                  ? t("localBrowser.chatNumberedTab", {
+                      number: index + 1,
+                      page: label,
+                    })
+                  : label;
+                return (
+                  <li key={item.id}>
+                    <Button
+                      type="link"
+                      disabled={busy}
+                      onClick={() => onChoose(item, activate)}
+                      title={tabLabel}
+                      style={{ maxWidth: "100%" }}
+                    >
+                      <Typography.Text ellipsis>{tabLabel}</Typography.Text>
+                    </Button>
+                  </li>
+                );
+              })}
+            </ul>
+          </>
         )}
       </Modal>
     </>

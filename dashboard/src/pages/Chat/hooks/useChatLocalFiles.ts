@@ -269,10 +269,14 @@ export function useChatLocalFiles(
   );
 
   const browserErrorMessage = useCallback(
-    (cause: unknown) =>
-      t(`localBrowser.errors.${browserErrorCode(cause)}`, {
+    (cause: unknown) => {
+      const code = browserErrorCode(cause);
+      if (code === "BROWSER_NOT_AUTHORIZED")
+        return t("localBrowser.chatNotAuthorized");
+      return t(`localBrowser.errors.${code}`, {
         defaultValue: t("localBrowser.errors.BROWSER_TASK_FAILED"),
-      }),
+      });
+    },
     [t],
   );
 
@@ -309,13 +313,29 @@ export function useChatLocalFiles(
     }
   };
 
-  const choosePage = async (selected: LocalBrowserPage) => {
+  const choosePage = async (selected: LocalBrowserPage, activate: boolean) => {
     if (!native || pending.current) return;
     const startedAt = revision.current;
     setError(null);
+    setBrowserError(null);
     pending.current = true;
     setBusy(true);
     try {
+      if (activate) {
+        if (!browser?.activate) {
+          setBrowserError(t("localBrowser.updateToCheckTabs"));
+          return;
+        }
+        try {
+          await browser.activate({ ...identity(), page: selected });
+        } catch (cause) {
+          if (startedAt === revision.current && activeKey.current === scopeKey)
+            setBrowserError(browserErrorMessage(cause));
+          return;
+        }
+        if (startedAt !== revision.current || activeKey.current !== scopeKey)
+          return;
+      }
       for (const { id } of scopes) await native.remove(id);
       if (startedAt !== revision.current || activeKey.current !== scopeKey)
         return;
@@ -370,6 +390,10 @@ export function useChatLocalFiles(
       onAnswered: () => void,
     ) => {
       if (!native || pending.current || (!scopes.length && !page)) return;
+      if (page && attachments.length) {
+        setError(t("localBrowser.removeChatAttachments"));
+        return;
+      }
       if (!native.materialEndpoint) {
         setError(t("localFiles.errors.LOCAL_SCOPE_UPDATE_REQUIRED"));
         return;

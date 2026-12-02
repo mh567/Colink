@@ -9,9 +9,9 @@ import type {
 import { portableLaunch, windowsJobArguments } from "./sidecar.js";
 
 type Command =
-  | { action: "open" | "list" }
+  | { action: "open" | "list" | "discard_query" }
   | {
-      action: "prepare_query" | "query_prepared";
+      action: "activate_query" | "prepare_query" | "query_prepared";
       tab_id: string;
       url: string;
     };
@@ -167,25 +167,53 @@ export class LocalBrowser {
     });
   }
 
+  private selectedPage(request: LocalBrowserRead): LocalBrowserPage {
+    const listed = this.listed;
+    const page = listed?.pages.find(
+      (item) =>
+        item.id === request.page?.id &&
+        item.url === request.page?.url &&
+        item.selection === request.page?.selection,
+    );
+    if (!page || listed?.scope !== conversation(request))
+      throw new Error("BROWSER_READ_BLOCKED");
+    return page;
+  }
+
+  activate(request: LocalBrowserRead): Promise<void> {
+    return this.run(request, async (userId, check) => {
+      const worker = this.owned(userId);
+      const page = this.selectedPage(request);
+      await worker.send({
+        action: "activate_query",
+        tab_id: page.id,
+        url: page.url,
+      });
+      check();
+    });
+  }
+
   read(
     request: LocalBrowserRead,
     confirm: (page: LocalBrowserPage) => Promise<boolean>,
   ): Promise<{ text: string; incomplete: boolean } | null> {
     return this.run(request, async (userId, check) => {
       const worker = this.owned(userId);
-      const listed = this.listed;
-      const page = listed?.pages.find(
-        (item) =>
-          item.id === request.page?.id &&
-          item.url === request.page?.url &&
-          item.selection === request.page?.selection,
-      );
-      if (!page || listed?.scope !== conversation(request))
-        throw new Error("BROWSER_READ_BLOCKED");
+      const page = this.selectedPage(request);
       const target = { tab_id: page.id, url: page.url };
       await worker.send({ action: "prepare_query", ...target });
-      check();
-      if (!(await confirm(page))) return null;
+      let confirmed = false;
+      try {
+        check();
+        if (await confirm(page)) {
+          check();
+          confirmed = true;
+        }
+      } finally {
+        if (!confirmed && this.active?.worker === worker)
+          await worker.send({ action: "discard_query" });
+      }
+      if (!confirmed) return null;
       this.listed = undefined;
       if ((await this.authorize(request, check)) !== userId)
         throw new Error("BROWSER_NOT_AUTHORIZED");
