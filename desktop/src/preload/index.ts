@@ -15,8 +15,8 @@ contextBridge.exposeInMainWorld("colinkDesktop", {
       ipcRenderer.invoke("colink:browser-open", request),
     list: (request: ScopeSession) =>
       ipcRenderer.invoke("colink:browser-list", request),
-    activate: (request: LocalBrowserRead) =>
-      ipcRenderer.invoke("colink:browser-activate", request),
+    activate: (request: LocalBrowserRead, foreground?: boolean) =>
+      ipcRenderer.invoke("colink:browser-activate", request, foreground),
     read: (request: LocalBrowserRead) =>
       ipcRenderer.invoke("colink:browser-read", request),
   },

@@ -55,6 +55,7 @@ test("reads only the listed page after confirmation and never reads for a differ
   await browser.open(scope);
   const [selected] = await browser.list(scope);
   assert.deepEqual(selected, { ...page, selection: 1 });
+  await browser.activate({ ...scope, page: selected }, false);
   await assert.rejects(
     browser.read(
       { ...scope, accessToken: "bob", page: selected },
@@ -70,6 +71,7 @@ test("reads only the listed page after confirmation and never reads for a differ
     commands.map(({ action }) => action),
     ["open", "list", "prepare_query", "discard_query"],
   );
+  await browser.activate({ ...scope, page: selected }, false);
   assert.deepEqual(
     await browser.read({ ...scope, page: selected }, async () => true),
     {
@@ -87,6 +89,7 @@ test("rechecks authorization after confirmation before reading page text", async
   const { browser, commands, revoke, stopped } = fixture();
   await browser.open(scope);
   const [selected] = await browser.list(scope);
+  await browser.activate({ ...scope, page: selected }, false);
   await assert.rejects(
     browser.read({ ...scope, page: selected }, async () => {
       revoke();
@@ -112,7 +115,55 @@ test("activation targets only the listed tab of the current conversation", async
   await browser.activate({ ...scope, page: selected });
   assert.deepEqual(commands.slice(2), [
     { action: "activate_query", tab_id: page.id, url: page.url },
+    { action: "prepare_query", tab_id: page.id, url: page.url },
   ]);
+});
+
+test("binds the chosen page before the employee sends the question", async () => {
+  let record = "first";
+  let prepared = "";
+  const browser = new LocalBrowser(async () => 1, async () => ({
+    async send({ action }) {
+      if (action === "prepare_query") prepared = record;
+      if (action === "query_prepared") {
+        if (prepared !== record) throw new Error("BROWSER_READ_BLOCKED");
+        return { url: page.url, text: record, incomplete: false };
+      }
+      return { tabs: [page] };
+    },
+    stop() {},
+  }));
+  await browser.open(scope);
+  const [selected] = await browser.list(scope);
+  await browser.activate({ ...scope, page: selected });
+  record = "second";
+  await assert.rejects(
+    browser.read({ ...scope, page: selected }, async () => true),
+    /BROWSER_READ_BLOCKED/,
+  );
+});
+
+test("a failed login profile cleanup blocks the next employee's browser", async () => {
+  let workers = 0;
+  const browser = new LocalBrowser(
+    async ({ accessToken }) => (accessToken === "alice" ? 1 : 2),
+    async () => {
+      workers++;
+      return {
+        send: async () => ({}),
+        stop: async () => {
+          throw new Error("profile is locked");
+        },
+      };
+    },
+  );
+  await browser.open(scope);
+  await assert.rejects(
+    browser.open({ ...scope, accessToken: "bob" }),
+    /BROWSER_CLEANUP_FAILED/,
+  );
+  assert.equal(workers, 1);
+  await assert.rejects(browser.shutdown(), /BROWSER_CLEANUP_FAILED/);
 });
 
 test("waits for the previous employee's browser to close before opening another", async () => {

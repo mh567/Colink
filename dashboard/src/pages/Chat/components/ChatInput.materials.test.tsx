@@ -242,6 +242,7 @@ it("answers from the explicitly chosen local browser page in the composer", asyn
   const browser = {
     open: vi.fn().mockResolvedValue(undefined),
     list: vi.fn().mockResolvedValue([page]),
+    activate: vi.fn().mockResolvedValue(undefined),
     read: vi.fn().mockResolvedValue({
       ...page,
       text: "DEMO-42 has 18 units.",
@@ -285,6 +286,7 @@ it("blocks a web page question until ordinary attachments are removed", async ()
   };
   const browser = {
     list: vi.fn().mockResolvedValue([page]),
+    activate: vi.fn().mockResolvedValue(undefined),
     read: vi.fn().mockResolvedValue({ text: "18 units", incomplete: false }),
   };
   Object.assign(window.colinkDesktop!, { localBrowser: browser });
@@ -352,6 +354,7 @@ it("opens the actual browser tab when choosing between identical labels", async 
   await screen.findByRole("region", { name: "Local web page" });
   expect(browser.activate).toHaveBeenCalledWith(
     expect.objectContaining({ page: secondPage }),
+    true,
   );
 });
 

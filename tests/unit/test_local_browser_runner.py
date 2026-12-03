@@ -1113,6 +1113,43 @@ def test_prepared_query_rejects_updated_visible_text(runner, browser, tmp_path):
     asyncio.run(verify())
 
 
+@pytest.mark.parametrize("overflow", ["hidden", "clip", "auto", "scroll"])
+def test_page_text_excludes_content_clipped_by_its_ancestor(runner, overflow):
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("requires Node.js")
+    expression = runner.INSPECT_PAGE.replace("READ_TEXT", "true").replace("TEXT_BUDGET", "60000")
+    script = """
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const overflow = process.argv[1];
+global.Node = {ELEMENT_NODE: 1, TEXT_NODE: 3};
+global.location = {href: 'https://intranet.test/orders'};
+const rect = {left: 0, top: 0, right: 80, bottom: 20};
+const text = (data) => ({nodeType: Node.TEXT_NODE, data});
+const element = (localName, childNodes, style = {}, clientHeight = 20) => ({
+    localName, nodeType: Node.ELEMENT_NODE, childNodes, style,
+    clientLeft: 0, clientTop: 0, clientWidth: 80, clientHeight,
+    getBoundingClientRect: () => ({...rect, bottom: clientHeight}),
+});
+const body = element('body', [text('Order summary'),
+    element('div', [element('p', [text('Collapsed details')])], {overflowY: overflow}, 0)]);
+global.document = {
+    body, documentElement: body, readyState: 'complete', title: 'Orders',
+    createRange: () => ({selectNodeContents() {}, getClientRects: () => [rect]}),
+};
+global.window = {getComputedStyle: (el) => ({
+    display: 'block', visibility: 'visible', opacity: '1', whiteSpaceCollapse: 'collapse',
+    overflowX: 'visible', overflowY: 'visible', clip: 'auto', clipPath: 'none', ...el.style,
+})};
+assert.equal(eval(fs.readFileSync(0, 'utf8')).text.trim(), 'Order summary');
+"""
+    result = subprocess.run(
+        [node, "-e", script, overflow], input=expression, text=True, capture_output=True
+    )
+    assert result.returncode == 0, result.stderr
+
+
 def test_activates_the_matching_listed_tab_without_reading(runner, browser, tmp_path):
     browser.pages["B"] = f"{_ORDERS}?record=2"
     _, result = _request(
@@ -1126,15 +1163,58 @@ def test_activates_the_matching_listed_tab_without_reading(runner, browser, tmp_
     assert not any(method == "Runtime.evaluate" for method, _ in browser.commands)
 
 
-@pytest.mark.live
-@pytest.mark.skipif(
-    not os.environ.get("COLINK_TEST_BROWSER"),
-    reason="requires COLINK_TEST_BROWSER pointing to an installed Chromium browser",
-)
-def test_local_browser_login_isolated_and_only_visible_text_is_read(runner, tmp_path, monkeypatch):
-    executable = Path(os.environ["COLINK_TEST_BROWSER"])
+@pytest.fixture
+def installed_browser(runner, monkeypatch):
+    candidate = os.environ.get("COLINK_TEST_BROWSER")
+    if not candidate:
+        pytest.skip("requires COLINK_TEST_BROWSER pointing to an installed Chromium browser")
+    executable = Path(candidate)
     assert executable.is_absolute() and executable.is_file()
     monkeypatch.setattr(runner, "browser_executable", lambda: executable)
+
+
+@pytest.mark.live
+def test_native_browser_excludes_css_clipped_text(runner, tmp_path, installed_browser):
+    async def verify():
+        browser = runner.LocalBrowser(tmp_path.resolve() / "profile")
+        try:
+            await browser.start()
+            client = browser.connection()
+            targets = (await client.send("Target.getTargets"))["targetInfos"]
+            tab_id = next(t["targetId"] for t in targets if t["type"] == "page")
+            attached = await client.send(
+                "Target.attachToTarget", {"targetId": tab_id, "flatten": True}
+            )
+            session = runner.PageSession(client, attached["sessionId"])
+            markup = (
+                "<p>Order summary</p>"
+                '<div style="height:0;overflow:hidden"><p>Collapsed details</p></div>'
+                '<div style="clip-path:inset(100%)">Clipped details</div>'
+            )
+            result = await session.send(
+                "Runtime.evaluate",
+                {
+                    "expression": "document.body.innerHTML = " + json.dumps(markup),
+                    "returnByValue": True,
+                },
+            )
+            assert "exceptionDetails" not in result
+            frame = await session.frame()
+            world = await session.send("Page.createIsolatedWorld", {"frameId": frame["id"]})
+            result = await browser.inspect_page(
+                session, world["executionContextId"], "about:blank", read_text=True, capture=False
+            )
+            assert result["text"].strip() == "Order summary"
+        finally:
+            await browser.close()
+
+    asyncio.run(verify())
+
+
+@pytest.mark.live
+def test_local_browser_login_isolated_and_only_visible_text_is_read(
+    runner, tmp_path, installed_browser
+):
     login = """
         <form method="post" action="/login">
             <input name="employee">
@@ -1153,7 +1233,8 @@ def test_local_browser_login_isolated_and_only_visible_text_is_read(runner, tmp_
                 "fixture_identity=a": "<p>Order DEMO-42: 18 units</p>",
                 "fixture_identity=b": "<p>Order DEMO-77: 4 units</p>",
             }.get(cookie, login)
-            body = f"<!doctype html><title>Orders</title>{text}".encode()
+            hidden = '<div style="height:0; overflow:hidden">Collapsed details</div>'
+            body = f"<!doctype html><title>Orders</title>{text}{hidden}".encode()
             self.send_response(200)
             self.send_header("Content-Type", "text/html")
             self.send_header("Content-Length", str(len(body)))
@@ -1200,19 +1281,29 @@ def test_local_browser_login_isolated_and_only_visible_text_is_read(runner, tmp_
                         {"targetId": tab_id, "flatten": True},
                     )
                 )["sessionId"]
-                async with asyncio.timeout(8):
-                    while True:
-                        probe = await client.send(
-                            "Runtime.evaluate",
-                            {
-                                "expression": "Boolean(document.querySelector('[name=employee]'))",
-                                "returnByValue": True,
-                            },
-                            session_id=session,
-                        )
-                        if probe["result"].get("value"):
-                            break
-                        await asyncio.sleep(0.05)
+                clock = asyncio.get_running_loop()
+                deadline = clock.time() + 8
+                while True:
+                    probe = await client.send(
+                        "Runtime.evaluate",
+                        {
+                            "expression": """({
+                                url: location.href,
+                                title: document.title,
+                                ready: Boolean(document.querySelector('[name=employee]')),
+                                error: document.querySelector('#error-code, .error-code')
+                                    ?.textContent?.trim()
+                            })""",
+                            "returnByValue": True,
+                        },
+                        session_id=session,
+                    )
+                    state = probe["result"].get("value", {})
+                    assert not state.get("error"), state
+                    if state.get("ready"):
+                        break
+                    assert clock.time() < deadline, state
+                    await asyncio.sleep(0.05)
                 assert any(
                     tab["id"] == tab_id and tab["url"] == url for tab in await browser.tabs()
                 )

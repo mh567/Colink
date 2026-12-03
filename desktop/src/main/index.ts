@@ -469,10 +469,13 @@ function registerIPC(): void {
     sender(event);
     return browser.list(request);
   });
-  ipcMain.handle(CHANNELS.browserActivate, (event, request: LocalBrowserRead) => {
-    sender(event);
-    return browser.activate(request);
-  });
+  ipcMain.handle(
+    CHANNELS.browserActivate,
+    (event, request: LocalBrowserRead, foreground?: boolean) => {
+      sender(event);
+      return browser.activate(request, foreground !== false);
+    },
+  );
   ipcMain.handle(CHANNELS.browserRead, (event, request: LocalBrowserRead) => {
     sender(event);
     return browser.read(request, async (page) => {
@@ -636,8 +639,13 @@ app.on("before-quit", (event) => {
   if (quitting) return;
   event.preventDefault();
   quitting = true;
-  void Promise.all([stopSidecar(), browser.shutdown()])
-    .catch(() => dialog.showErrorBox("Colink", copy().quitFailed))
+  void Promise.allSettled([stopSidecar(), browser.shutdown()])
+    .then(([sidecarResult, browserResult]) => {
+      if (browserResult.status === "rejected")
+        dialog.showErrorBox("Colink", copy().browserCleanupFailed);
+      if (sidecarResult.status === "rejected")
+        dialog.showErrorBox("Colink", copy().quitFailed);
+    })
     .finally(() => app.quit());
 });
 void start().catch(async () => {

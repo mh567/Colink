@@ -321,21 +321,19 @@ export function useChatLocalFiles(
     pending.current = true;
     setBusy(true);
     try {
-      if (activate) {
-        if (!browser?.activate) {
-          setBrowserError(t("localBrowser.updateToCheckTabs"));
-          return;
-        }
-        try {
-          await browser.activate({ ...identity(), page: selected });
-        } catch (cause) {
-          if (startedAt === revision.current && activeKey.current === scopeKey)
-            setBrowserError(browserErrorMessage(cause));
-          return;
-        }
-        if (startedAt !== revision.current || activeKey.current !== scopeKey)
-          return;
+      if (!browser?.activate) {
+        setBrowserError(t("localBrowser.updateToCheckTabs"));
+        return;
       }
+      try {
+        await browser.activate({ ...identity(), page: selected }, activate);
+      } catch (cause) {
+        if (startedAt === revision.current && activeKey.current === scopeKey)
+          setBrowserError(browserErrorMessage(cause));
+        return;
+      }
+      if (startedAt !== revision.current || activeKey.current !== scopeKey)
+        return;
       for (const { id } of scopes) await native.remove(id);
       if (startedAt !== revision.current || activeKey.current !== scopeKey)
         return;

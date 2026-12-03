@@ -35,6 +35,7 @@ interface DesktopLocalBrowser {
   list(request: LocalFileIdentity): Promise<LocalBrowserPage[]>;
   activate?(
     request: LocalFileIdentity & { page: LocalBrowserPage },
+    foreground?: boolean,
   ): Promise<void>;
   read(
     request: LocalFileIdentity & { page: LocalBrowserPage },

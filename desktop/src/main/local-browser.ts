@@ -33,10 +33,11 @@ interface Worker {
 export class LocalBrowser {
   private active?: { userId: number; worker: Worker };
   private listed?: { scope: string; pages: LocalBrowserPage[] };
+  private prepared?: LocalBrowserPage;
   private revision = 0;
   private selection = 0;
   private busy = false;
-  private closing = Promise.resolve();
+  private closing = Promise.resolve(true);
   private opening?: Promise<void>;
 
   constructor(
@@ -47,6 +48,7 @@ export class LocalBrowser {
   clear(keepBrowser = false): void {
     this.revision++;
     this.listed = undefined;
+    this.prepared = undefined;
     if (!keepBrowser) {
       if (this.active) this.stop(this.active.worker);
       this.active = undefined;
@@ -56,11 +58,21 @@ export class LocalBrowser {
   async shutdown(): Promise<void> {
     this.clear();
     await this.opening?.catch(() => {});
-    return this.closing;
+    await this.waitForCleanup();
   }
 
   private stop(worker: Worker): void {
-    this.closing = Promise.all([this.closing, worker.stop()]).then(() => {});
+    const stopped = Promise.resolve().then(() => worker.stop());
+    this.closing = Promise.allSettled([this.closing, stopped]).then(
+      ([previous, current]) =>
+        previous.status === "fulfilled" &&
+        previous.value &&
+        current.status === "fulfilled",
+    );
+  }
+
+  private async waitForCleanup(): Promise<void> {
+    if (!(await this.closing)) throw new Error("BROWSER_CLEANUP_FAILED");
   }
 
   private async run<T>(
@@ -113,10 +125,11 @@ export class LocalBrowser {
     if (this.opening) return Promise.reject(new Error("BROWSER_TASK_FAILED"));
     const opening = this.run(scope, async (userId, check) => {
       this.listed = undefined;
+      this.prepared = undefined;
       if (this.active?.userId !== userId) {
         if (this.active) this.stop(this.active.worker);
         this.active = undefined;
-        await this.closing;
+        await this.waitForCleanup();
         check();
         const worker = await this.start();
         try {
@@ -148,6 +161,7 @@ export class LocalBrowser {
     return this.run(scope, async (userId, check) => {
       const worker = this.owned(userId);
       this.listed = undefined;
+      this.prepared = undefined;
       const { tabs } = await worker.send({ action: "list" });
       check();
       if (!Array.isArray(tabs)) throw new Error("BROWSER_TASK_FAILED");
@@ -180,16 +194,19 @@ export class LocalBrowser {
     return page;
   }
 
-  activate(request: LocalBrowserRead): Promise<void> {
+  activate(request: LocalBrowserRead, foreground = true): Promise<void> {
     return this.run(request, async (userId, check) => {
       const worker = this.owned(userId);
       const page = this.selectedPage(request);
-      await worker.send({
-        action: "activate_query",
-        tab_id: page.id,
-        url: page.url,
-      });
+      const target = { tab_id: page.id, url: page.url };
+      this.prepared = undefined;
+      if (foreground) {
+        await worker.send({ action: "activate_query", ...target });
+        check();
+      }
+      await worker.send({ action: "prepare_query", ...target });
       check();
+      this.prepared = page;
     });
   }
 
@@ -200,8 +217,9 @@ export class LocalBrowser {
     return this.run(request, async (userId, check) => {
       const worker = this.owned(userId);
       const page = this.selectedPage(request);
+      if (this.prepared !== page) throw new Error("BROWSER_READ_BLOCKED");
       const target = { tab_id: page.id, url: page.url };
-      await worker.send({ action: "prepare_query", ...target });
+      this.prepared = undefined;
       let confirmed = false;
       try {
         check();
@@ -295,8 +313,8 @@ export async function startBrowserWorker(
   let output = "";
   let stopped = false;
   let forceStop: NodeJS.Timeout | undefined;
-  let finished!: () => void;
-  const closed = new Promise<void>((resolve) => {
+  let finished!: (cleaned: boolean) => void;
+  const closed = new Promise<boolean>((resolve) => {
     finished = resolve;
   });
   const kill = () => {
@@ -328,13 +346,7 @@ export async function startBrowserWorker(
     if (!windows) kill();
     pending?.finish(new Error("BROWSER_NOT_OPEN"));
     void rm(profile, { force: true, recursive: true, maxRetries: 3 })
-      .catch((error: unknown) => {
-        console.warn(
-          "Local browser profile cleanup failed",
-          (error as NodeJS.ErrnoException).code,
-        );
-      })
-      .finally(finished);
+      .then(() => finished(true), () => finished(false));
   });
   child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
     if (!pending || (output += chunk).length > 1024 * 1024) {
@@ -379,9 +391,9 @@ export async function startBrowserWorker(
         };
         child.stdin.write(`${JSON.stringify(command)}\n`);
       }),
-    stop: () => {
+    stop: async () => {
       stop();
-      return closed;
+      if (!(await closed)) throw new Error("BROWSER_CLEANUP_FAILED");
     },
   };
 }

@@ -177,7 +177,14 @@ INSPECT_PAGE = r"""
     const lineBreak = () => {
         if (READ_TEXT && text && !text.endsWith("\n") && !truncated) append("\n");
     };
-    const scan = (element, view, range) => {
+    const fullyVisible = (rects, bounds) => {
+        const visible = [...rects].filter((rect) => rect.right > rect.left && rect.bottom > rect.top);
+        return visible.length && visible.every((rect) => rect.left >= bounds.left &&
+            rect.right <= bounds.right && rect.top >= bounds.top && rect.bottom <= bounds.bottom);
+    };
+    const unbounded = {left: -Infinity, right: Infinity, top: -Infinity, bottom: Infinity};
+    const clipped = {left: Infinity, right: -Infinity, top: Infinity, bottom: -Infinity};
+    const scan = (element, view, range, bounds = unbounded) => {
         const style = view.getComputedStyle(element);
         if (style.display === "none" || style.opacity === "0" ||
             style.contentVisibility === "hidden") return;
@@ -189,8 +196,16 @@ INSPECT_PAGE = r"""
             sensitive = true;
             return;
         }
+        // Complex clipping shapes cannot be verified with a text layout rectangle.
+        const textBounds = style.clipPath !== 'none' || style.clip !== 'auto' ||
+            (style.maskImage && style.maskImage !== 'none')
+            ? clipped : bounds;
         if (tag === "iframe" || tag === "frame") {
             if (!visible || !element.getClientRects().length) return;
+            if (READ_TEXT && !fullyVisible(element.getClientRects(), textBounds)) {
+                opaqueFrame = true;
+                return;
+            }
             const doc = element.contentDocument;
             const pendingNavigation = doc?.URL === "about:blank" &&
                 !element.hasAttribute("srcdoc") && element.getAttribute("src") &&
@@ -205,6 +220,24 @@ INSPECT_PAGE = r"""
             return;
         }
         if (tag === "textarea" || tag === "select") return;
+        let childBounds = textBounds;
+        const clipsOverflow = (overflow) => overflow === 'hidden' || overflow === 'clip' ||
+            (element !== view.document?.scrollingElement &&
+                (overflow === 'scroll' || overflow === 'auto'));
+        const clipsX = clipsOverflow(style.overflowX);
+        const clipsY = clipsOverflow(style.overflowY);
+        if (READ_TEXT && style.display !== 'inline' && style.display !== 'contents' &&
+            (clipsX || clipsY)) {
+            const box = element.getBoundingClientRect();
+            const left = box.left + element.clientLeft;
+            const top = box.top + element.clientTop;
+            childBounds = {
+                left: clipsX ? Math.max(textBounds.left, left) : textBounds.left,
+                right: clipsX ? Math.min(textBounds.right, left + element.clientWidth) : textBounds.right,
+                top: clipsY ? Math.max(textBounds.top, top) : textBounds.top,
+                bottom: clipsY ? Math.min(textBounds.bottom, top + element.clientHeight) : textBounds.bottom,
+            };
+        }
         const separate = tag === "br" ||
             (style.display !== "contents" && !style.display.startsWith("inline"));
         if (separate) lineBreak();
@@ -213,11 +246,11 @@ INSPECT_PAGE = r"""
             : assigned.length ? assigned : element.childNodes;
         for (const node of nodes) {
             if (node.nodeType === Node.ELEMENT_NODE) {
-                scan(node, view, range);
+                scan(node, view, range, childBounds);
                 if (sensitive) return;
             } else if (READ_TEXT && !truncated && visible && node.nodeType === Node.TEXT_NODE) {
                 range.selectNodeContents(node);
-                if (range.getClientRects().length) {
+                if (fullyVisible(range.getClientRects(), childBounds)) {
                     append(style.whiteSpaceCollapse === "collapse"
                         ? node.data.replace(/\s+/g, " ") : node.data);
                 }

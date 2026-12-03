@@ -33,6 +33,8 @@ const en = {
   browserReadNotice:
     "Share the visible text from this page with the enterprise model?",
   browserRead: "Read page",
+  browserCleanupFailed:
+    "The previous browser sign-in data could not be cleared. Contact your administrator.",
   fileMenu: "File",
   editMenu: "Edit",
   viewMenu: "View",
@@ -106,6 +108,7 @@ const zh: Record<keyof typeof en, string> = {
   browserReadTitle: "读取本机网页",
   browserReadNotice: "允许企业模型读取此网页的可见文字吗？",
   browserRead: "读取网页",
+  browserCleanupFailed: "未能清理上一次的浏览器登录资料，请联系管理员。",
   fileMenu: "文件",
   editMenu: "编辑",
   viewMenu: "视图",
