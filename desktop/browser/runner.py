@@ -27,6 +27,10 @@ ACTIONS = {
     "select_tab": {"tab_id"},
     "close_tab": {"tab_id"},
     "query": {"tab_id", "url"},
+    "activate_query": {"tab_id", "url"},
+    "prepare_query": {"tab_id", "url"},
+    "query_prepared": {"tab_id", "url"},
+    "discard_query": set(),
     "capture": {"tab_id", "url"},
     "forms": {"tab_id", "url"},
     "form_snapshot": {"tab_id", "url", "form_id", "submit_id"},
@@ -173,7 +177,14 @@ INSPECT_PAGE = r"""
     const lineBreak = () => {
         if (READ_TEXT && text && !text.endsWith("\n") && !truncated) append("\n");
     };
-    const scan = (element, view, range) => {
+    const fullyVisible = (rects, bounds) => {
+        const visible = [...rects].filter((rect) => rect.right > rect.left && rect.bottom > rect.top);
+        return visible.length && visible.every((rect) => rect.left >= bounds.left &&
+            rect.right <= bounds.right && rect.top >= bounds.top && rect.bottom <= bounds.bottom);
+    };
+    const unbounded = {left: -Infinity, right: Infinity, top: -Infinity, bottom: Infinity};
+    const clipped = {left: Infinity, right: -Infinity, top: Infinity, bottom: -Infinity};
+    const scan = (element, view, range, bounds = unbounded) => {
         const style = view.getComputedStyle(element);
         if (style.display === "none" || style.opacity === "0" ||
             style.contentVisibility === "hidden") return;
@@ -185,8 +196,16 @@ INSPECT_PAGE = r"""
             sensitive = true;
             return;
         }
+        // Complex clipping shapes cannot be verified with a text layout rectangle.
+        const textBounds = style.clipPath !== 'none' || style.clip !== 'auto' ||
+            (style.maskImage && style.maskImage !== 'none')
+            ? clipped : bounds;
         if (tag === "iframe" || tag === "frame") {
             if (!visible || !element.getClientRects().length) return;
+            if (READ_TEXT && !fullyVisible(element.getClientRects(), textBounds)) {
+                opaqueFrame = true;
+                return;
+            }
             const doc = element.contentDocument;
             const pendingNavigation = doc?.URL === "about:blank" &&
                 !element.hasAttribute("srcdoc") && element.getAttribute("src") &&
@@ -201,6 +220,24 @@ INSPECT_PAGE = r"""
             return;
         }
         if (tag === "textarea" || tag === "select") return;
+        let childBounds = textBounds;
+        const clipsOverflow = (overflow) => overflow === 'hidden' || overflow === 'clip' ||
+            (element !== view.document?.scrollingElement &&
+                (overflow === 'scroll' || overflow === 'auto'));
+        const clipsX = clipsOverflow(style.overflowX);
+        const clipsY = clipsOverflow(style.overflowY);
+        if (READ_TEXT && style.display !== 'inline' && style.display !== 'contents' &&
+            (clipsX || clipsY)) {
+            const box = element.getBoundingClientRect();
+            const left = box.left + element.clientLeft;
+            const top = box.top + element.clientTop;
+            childBounds = {
+                left: clipsX ? Math.max(textBounds.left, left) : textBounds.left,
+                right: clipsX ? Math.min(textBounds.right, left + element.clientWidth) : textBounds.right,
+                top: clipsY ? Math.max(textBounds.top, top) : textBounds.top,
+                bottom: clipsY ? Math.min(textBounds.bottom, top + element.clientHeight) : textBounds.bottom,
+            };
+        }
         const separate = tag === "br" ||
             (style.display !== "contents" && !style.display.startsWith("inline"));
         if (separate) lineBreak();
@@ -209,11 +246,11 @@ INSPECT_PAGE = r"""
             : assigned.length ? assigned : element.childNodes;
         for (const node of nodes) {
             if (node.nodeType === Node.ELEMENT_NODE) {
-                scan(node, view, range);
+                scan(node, view, range, childBounds);
                 if (sensitive) return;
             } else if (READ_TEXT && !truncated && visible && node.nodeType === Node.TEXT_NODE) {
                 range.selectNodeContents(node);
-                if (range.getClientRects().length) {
+                if (fullyVisible(range.getClientRects(), childBounds)) {
                     append(style.whiteSpaceCollapse === "collapse"
                         ? node.data.replace(/\s+/g, " ") : node.data);
                 }
@@ -720,6 +757,9 @@ class PageSession:
     async def send(self, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
         return await self.client.send(method, params, session_id=self.session_id)
 
+    async def frame(self) -> dict[str, Any]:
+        return (await self.send("Page.getFrameTree"))["frameTree"]["frame"]
+
 
 class FormSession(PageSession):
     def __init__(self, client: PipeClient, session_id: str, tab_id: str, source: str):
@@ -729,9 +769,6 @@ class FormSession(PageSession):
         self.loader = ""
         self.object_id = ""
         self.snapshot: tuple[str, str, str] | None = None
-
-    async def frame(self) -> dict[str, Any]:
-        return (await self.send("Page.getFrameTree"))["frameTree"]["frame"]
 
     async def start(self) -> None:
         frame = await self.frame()
@@ -836,6 +873,7 @@ class LocalBrowser:
         self.listed_urls: dict[str, str] = {}
         self.form_session: FormSession | None = None
         self.prepared: tuple[Any, ...] | None = None
+        self.prepared_query: tuple[str, str, str, dict[str, Any]] | None = None
 
     async def start(self) -> None:
         if (
@@ -946,12 +984,7 @@ class LocalBrowser:
                 return tab
         raise BrowserError("BROWSER_TAB_NOT_FOUND")
 
-    async def inspect(self, tab_id: str, expected: str, *, capture: bool) -> dict[str, Any]:
-        from octop_browser.actions.capture import screenshot
-        from octop_browser.cdp.client import CDPSessionError
-        from octop_browser.dom.refs import RefCache
-
-        expected = display_url(expected)
+    async def listed_source(self, tab_id: str, expected: str) -> str:
         source = (await self.selected_tab(tab_id))["url"]
         if (
             not expected
@@ -959,7 +992,17 @@ class LocalBrowser:
             or self.listed_urls.get(tab_id) != source
         ):
             raise BrowserError("BROWSER_READ_BLOCKED")
+        return source
 
+    async def inspect(
+        self, tab_id: str, expected: str, *, capture: bool, action: str = ""
+    ) -> dict[str, Any]:
+        from octop_browser.actions.capture import screenshot
+        from octop_browser.cdp.client import CDPSessionError
+        from octop_browser.dom.refs import RefCache
+
+        expected = display_url(expected)
+        source = await self.listed_source(tab_id, expected)
         client = self.connection()
         session_id = ""
         try:
@@ -967,7 +1010,18 @@ class LocalBrowser:
                 await client.send("Target.attachToTarget", {"targetId": tab_id, "flatten": True})
             )["sessionId"]
             page = PageSession(client, session_id)
-            context, before = await self.wait_for_page(page, source, capture=capture)
+            loader = None
+            if action in {"prepare_query", "query_prepared"}:
+                frame = await page.frame()
+                loader = frame.get("loaderId")
+                if not loader or display_url(frame["url"]) != expected:
+                    raise BrowserError("BROWSER_READ_BLOCKED")
+                if action == "query_prepared" and (
+                    self.prepared_query is None
+                    or self.prepared_query[:3] != (tab_id, source, loader)
+                ):
+                    raise BrowserError("BROWSER_READ_BLOCKED")
+            context, before = await self.wait_for_page(page, source, capture=capture, loader=loader)
             reply = {"title": before["title"][:512], "url": expected}
             if capture:
                 with tempfile.TemporaryDirectory() as directory:
@@ -997,8 +1051,20 @@ class LocalBrowser:
                 or (await self.selected_tab(tab_id))["url"] != source
             ):
                 raise BrowserError("BROWSER_READ_BLOCKED")
+            if loader is not None:
+                frame = await page.frame()
+                if frame.get("loaderId") != loader:
+                    raise BrowserError("BROWSER_READ_BLOCKED")
             if not capture:
                 reply["incomplete"] |= after["opaqueFrame"]
+            if loader is not None:
+                # Keep the proposed model input inside the worker until desktop approval.
+                selection = (tab_id, source, loader, reply)
+                if action == "prepare_query":
+                    self.prepared_query = selection
+                    return {}
+                if self.prepared_query != selection:
+                    raise BrowserError("BROWSER_READ_BLOCKED")
             return reply
         except (CDPSessionError, TimeoutError):
             raise BrowserError("BROWSER_READ_BLOCKED") from None
@@ -1008,14 +1074,16 @@ class LocalBrowser:
                     await client.send("Target.detachFromTarget", {"sessionId": session_id})
 
     async def wait_for_page(
-        self, page: PageSession, source: str, *, capture: bool
+        self, page: PageSession, source: str, *, capture: bool, loader: str | None = None
     ) -> tuple[int, dict[str, Any]]:
         # The target list can expose the requested address before the renderer commits it.
         async with asyncio.timeout(3):
             while True:
-                frame = (await page.send("Page.getFrameTree"))["frameTree"]["frame"]
+                frame = await page.frame()
                 if frame["url"] not in {"", "about:blank"}:
-                    if display_url(frame["url"]) != display_url(source):
+                    if display_url(frame["url"]) != display_url(source) or (
+                        loader is not None and frame.get("loaderId") != loader
+                    ):
                         raise BrowserError("BROWSER_READ_BLOCKED")
                     world = await page.send(
                         "Page.createIsolatedWorld",
@@ -1151,6 +1219,10 @@ class LocalBrowser:
                 await self.release_form_session()
 
     async def action(self, name: str, url: str, tab_id: str, **kwargs: Any) -> dict[str, Any]:
+        if name != "query_prepared":
+            self.prepared_query = None
+        if name == "discard_query":
+            return {}
         if not name.endswith(("upload", "download")):
             self.prepared = None
         if name == "close":
@@ -1163,6 +1235,10 @@ class LocalBrowser:
                 "Target.createTarget", {"url": url or "about:blank"}
             )
             return {"tabs": await self.tabs(), "tab_id": created["targetId"]}
+        if name == "activate_query":
+            await self.listed_source(tab_id, display_url(url))
+            await self.connection().send("Target.activateTarget", {"targetId": tab_id})
+            return {}
         if name in {"select_tab", "close_tab"}:
             await self.selected_tab(tab_id)
             if self.form_session is not None and (name == "close_tab") == (
@@ -1171,8 +1247,12 @@ class LocalBrowser:
                 await self.release_form_session()
             method = "Target.activateTarget" if name == "select_tab" else "Target.closeTarget"
             await self.connection().send(method, {"targetId": tab_id})
-        if name in {"query", "capture"}:
-            return await self.inspect(tab_id, url, capture=name == "capture")
+        if name in {"query", "capture", "prepare_query", "query_prepared"}:
+            try:
+                return await self.inspect(tab_id, url, capture=name == "capture", action=name)
+            finally:
+                if name == "query_prepared":
+                    self.prepared_query = None
         if name in FORM_ACTIONS:
             return await self.form_action(name, display_url(url), tab_id, kwargs)
         if name.endswith(("upload", "download")):
@@ -1215,7 +1295,7 @@ class LocalBrowser:
             )["sessionId"]
             page = PageSession(client, session_id)
             context, before = await self.wait_for_page(page, source, capture=False)
-            frame = (await page.send("Page.getFrameTree"))["frameTree"]["frame"]["id"]
+            frame = (await page.frame())["id"]
             if kind == "upload":
                 selector = selector or 'input[type="file"]'
                 result = await page.send(
@@ -1419,6 +1499,7 @@ class LocalBrowser:
         self.client, self.process = None, None
         self.form_session = None
         self.listed_urls.clear()
+        self.prepared_query = None
         self.prepared = None
         if client is not None and client.usable and process is not None and process.poll() is None:
             with contextlib.suppress(Exception):

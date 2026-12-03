@@ -7485,6 +7485,15 @@
     "emptyResult": "模型未返回结果"
   },
   "localBrowser": {
+    "chatPage": "本机网页",
+    "chatLogin": "请在专用浏览器中登录内网并打开业务页面，然后刷新标签页。",
+    "chatPageDisclosure": "发送后，企业模型将读取此网页的可见文字。",
+    "chatNotAuthorized": "请核对登录状态和账号权限。",
+    "checkMatchingTabs": "请选择带编号的标签页，并在浏览器中核对。",
+    "chatNumberedTab": "标签页 {{number}}：{{page}}",
+    "removeChatAttachments": "请移除附件后再发送网页问题。",
+    "updateToCheckTabs": "请更新桌面应用后再选择网页。",
+    "removePage": "移除本机网页",
     "title": "本机浏览器",
     "hint": "请在专用浏览器中自行登录并打开查询页面。返回后刷新标签页，再选择要读取的页面。",
     "connecting": "正在连接桌面客户端…",
@@ -7553,6 +7562,7 @@
       "BROWSER_NOT_INSTALLED": "未找到受支持的浏览器，请联系管理员部署浏览器。",
       "BROWSER_START_FAILED": "无法启动专用浏览器，请联系管理员检查浏览器和系统依赖。",
       "BROWSER_NOT_OPEN": "请先打开专用浏览器。",
+      "BROWSER_CLEANUP_FAILED": "未能清理上一次的浏览器登录资料，请联系管理员。",
       "BROWSER_TAB_NOT_FOUND": "标签页已关闭，请刷新标签页。",
       "BROWSER_READ_BLOCKED": "无法读取此页面，请在专用浏览器中打开业务页面后刷新标签页。",
       "BROWSER_IMAGE_TOO_LARGE": "截图过大，请缩小专用浏览器窗口后重试。",

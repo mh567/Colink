@@ -7485,6 +7485,15 @@
     "emptyResult": "The model returned an empty result"
   },
   "localBrowser": {
+    "chatPage": "Local web page",
+    "chatLogin": "Sign in to your intranet site in the dedicated browser, then refresh the tabs.",
+    "chatPageDisclosure": "Sending shares readable page text with the enterprise model.",
+    "chatNotAuthorized": "Check your sign-in and account permissions.",
+    "checkMatchingTabs": "Choose a numbered tab to check it in the browser.",
+    "chatNumberedTab": "Tab {{number}}: {{page}}",
+    "removeChatAttachments": "Remove attachments before sending a web page question.",
+    "updateToCheckTabs": "Update the desktop app to select a web page.",
+    "removePage": "Remove local web page",
     "title": "Local browser",
     "hint": "Sign in and open the page in the dedicated browser. Return here, refresh the tabs, and select the page to read.",
     "connecting": "Connecting to the desktop client…",
@@ -7553,6 +7562,7 @@
       "BROWSER_NOT_INSTALLED": "Ask your administrator to deploy a supported browser.",
       "BROWSER_START_FAILED": "Could not start the dedicated browser. Ask your administrator to check the browser and system dependencies.",
       "BROWSER_NOT_OPEN": "Open the dedicated browser first.",
+      "BROWSER_CLEANUP_FAILED": "The previous browser sign-in data could not be cleared. Contact your administrator.",
       "BROWSER_TAB_NOT_FOUND": "The tab was closed. Refresh the tabs.",
       "BROWSER_READ_BLOCKED": "Open the business page in the dedicated browser and refresh the tabs.",
       "BROWSER_IMAGE_TOO_LARGE": "The screenshot is too large. Resize the browser window and try again.",

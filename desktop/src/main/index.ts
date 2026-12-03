@@ -15,6 +15,7 @@ import {
   artifactExtension,
   CHANNELS,
   type DocumentCreation,
+  type LocalBrowserRead,
   type ScopeConsumption,
   type ScopeSelection,
   type ScopeSession,
@@ -22,6 +23,7 @@ import {
 import { desktopLocale, desktopUpdateMessage } from "../shared/locales.js";
 import { createDataPaths, type DataPaths } from "./data-paths.js";
 import { readConnection, saveConnection } from "./connection-store.js";
+import { LocalBrowser, startBrowserWorker } from "./local-browser.js";
 import {
   InvalidPptxCsv,
   LocalFiles,
@@ -70,6 +72,24 @@ const local = new LocalFiles(async (session) => {
   if (!server) throw new Error("LOCAL_SCOPE_AUTH_FAILED");
   return verifySession(server, session, net.fetch as typeof fetch);
 });
+const browser = new LocalBrowser(
+  async (session) => {
+    if (!server) throw new Error("BROWSER_NOT_AUTHORIZED");
+    return verifySession(
+      server,
+      session,
+      net.fetch as typeof fetch,
+      "local_browser",
+    );
+  },
+  () => startBrowserWorker(portableRoot(), paths.root),
+);
+
+function clearLocalAccess(keepBrowser = false): void {
+  if (keepBrowser) local.clearScopes();
+  else local.clear();
+  browser.clear(keepBrowser);
+}
 const copy = (): ReturnType<typeof desktopLocale> =>
   desktopLocale(app.getLocale());
 const appIcon = join(
@@ -104,7 +124,7 @@ function sender(event: IpcMainInvokeEvent, setup = false): void {
 }
 
 async function showSetup(error = ""): Promise<void> {
-  local.clear();
+  clearLocalAccess();
   server = undefined;
   setupError = error;
   if (window && !window.isDestroyed()) await window.loadURL(setupPage);
@@ -211,7 +231,7 @@ async function updateDesktop(): Promise<void> {
 async function connect(value: string | null, persist: boolean): Promise<void> {
   if (connecting) throw new Error("CONNECTING");
   connecting = true;
-  local.clear();
+  clearLocalAccess();
   try {
     await stopSidecar();
     let target: string;
@@ -242,7 +262,7 @@ async function connect(value: string | null, persist: boolean): Promise<void> {
           }),
         },
         () => {
-          local.clear();
+          clearLocalAccess();
           if (!quitting && !connecting)
             void stopSidecar()
               .then(() => showSetup(copy().failed))
@@ -441,10 +461,43 @@ function registerIPC(): void {
     sender(event);
     local.remove(id);
   });
+  ipcMain.handle(CHANNELS.browserOpen, (event, request: ScopeSession) => {
+    sender(event);
+    return browser.open(request);
+  });
+  ipcMain.handle(CHANNELS.browserList, (event, request: ScopeSession) => {
+    sender(event);
+    return browser.list(request);
+  });
+  ipcMain.handle(
+    CHANNELS.browserActivate,
+    (event, request: LocalBrowserRead, foreground?: boolean) => {
+      sender(event);
+      return browser.activate(request, foreground !== false);
+    },
+  );
+  ipcMain.handle(CHANNELS.browserRead, (event, request: LocalBrowserRead) => {
+    sender(event);
+    return browser.read(request, async (page) => {
+      const strings = desktopLocale(
+        typeof request.locale === "string" ? request.locale : undefined,
+      );
+      const result = await dialog.showMessageBox(window!, {
+        type: "question",
+        title: strings.browserReadTitle,
+        message: strings.browserReadNotice,
+        detail: page.url,
+        buttons: [strings.cancel, strings.browserRead],
+        defaultId: 0,
+        cancelId: 0,
+        noLink: true,
+      });
+      return result.response === 1;
+    });
+  });
   ipcMain.handle(CHANNELS.clear, (event, mode?: "scopes") => {
     sender(event);
-    if (mode === "scopes") local.clearScopes();
-    else local.clear();
+    clearLocalAccess(mode === "scopes");
   });
 }
 
@@ -468,7 +521,7 @@ function createWindow(): void {
     },
   });
   window.once("ready-to-show", () => window?.show());
-  window.on("close", () => local.clear());
+  window.on("close", () => clearLocalAccess());
   window.on("closed", () => {
     window = undefined;
     app.quit();
@@ -479,11 +532,11 @@ function createWindow(): void {
   const allowed = (url: string): boolean =>
     url === setupPage || Boolean(server && trustedPage(url, server));
   contents.on("will-navigate", (event, url) => {
-    local.clear();
+    clearLocalAccess();
     if (!allowed(url)) event.preventDefault();
   });
   contents.on("will-redirect", (event, url) => {
-    local.clear();
+    clearLocalAccess();
     if (!allowed(url)) event.preventDefault();
   });
   contents.on("will-frame-navigate", (event) => {
@@ -491,10 +544,9 @@ function createWindow(): void {
   });
   contents.on("did-start-navigation", (event) => {
     if (!event.isMainFrame) return;
-    if (event.isSameDocument) local.clearScopes();
-    else local.clear();
+    clearLocalAccess(event.isSameDocument);
   });
-  contents.on("render-process-gone", () => local.clear());
+  contents.on("render-process-gone", () => clearLocalAccess());
   contents.session.setPermissionRequestHandler(
     (_contents, _permission, callback) => callback(false),
   );
@@ -582,13 +634,18 @@ async function start(): Promise<void> {
 }
 
 app.on("before-quit", (event) => {
-  local.clear();
+  clearLocalAccess();
   updateAbort?.abort();
   if (quitting) return;
   event.preventDefault();
   quitting = true;
-  void stopSidecar()
-    .catch(() => dialog.showErrorBox("Colink", copy().quitFailed))
+  void Promise.allSettled([stopSidecar(), browser.shutdown()])
+    .then(([sidecarResult, browserResult]) => {
+      if (browserResult.status === "rejected")
+        dialog.showErrorBox("Colink", copy().browserCleanupFailed);
+      if (sidecarResult.status === "rejected")
+        dialog.showErrorBox("Colink", copy().quitFailed);
+    })
     .finally(() => app.quit());
 });
 void start().catch(async () => {

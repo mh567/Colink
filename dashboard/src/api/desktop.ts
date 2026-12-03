@@ -23,6 +23,25 @@ export interface LocalArtifact {
   name: string;
 }
 
+export interface LocalBrowserPage {
+  id: string;
+  title: string;
+  url: string;
+  selection: number;
+}
+
+interface DesktopLocalBrowser {
+  open(request: LocalFileIdentity): Promise<void>;
+  list(request: LocalFileIdentity): Promise<LocalBrowserPage[]>;
+  activate?(
+    request: LocalFileIdentity & { page: LocalBrowserPage },
+    foreground?: boolean,
+  ): Promise<void>;
+  read(
+    request: LocalFileIdentity & { page: LocalBrowserPage },
+  ): Promise<{ text: string; incomplete: boolean } | null>;
+}
+
 export interface DesktopLocalFiles {
   select(
     request: LocalFileIdentity & { kind: "files" | "directory" },
@@ -49,12 +68,19 @@ export interface DesktopLocalFiles {
 
 declare global {
   interface Window {
-    colinkDesktop?: { localFiles: DesktopLocalFiles };
+    colinkDesktop?: {
+      localFiles: DesktopLocalFiles;
+      localBrowser?: DesktopLocalBrowser;
+    };
   }
 }
 
 export function desktopLocalFiles(): DesktopLocalFiles | undefined {
   return window.colinkDesktop?.localFiles;
+}
+
+export function desktopLocalBrowser(): DesktopLocalBrowser | undefined {
+  return window.colinkDesktop?.localBrowser;
 }
 
 export async function askLocalMaterial(
