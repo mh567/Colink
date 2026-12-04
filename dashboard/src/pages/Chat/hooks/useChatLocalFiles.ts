@@ -624,6 +624,7 @@ export function useChatLocalFiles(
     },
     closeBrowserPicker: () => setBrowserPicker(false),
     choosePage,
+    browserIdentity: identity,
     removePage: () => setPage(null),
     busy,
     error,

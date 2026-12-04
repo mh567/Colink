@@ -30,6 +30,44 @@ export interface LocalBrowserPage {
   selection: number;
 }
 
+interface BrowserFormTarget {
+  id: string;
+  label: string;
+  action_url: string;
+  method: string;
+  target: string;
+}
+
+export interface BrowserForm {
+  id: string;
+  label: string;
+  submitters: BrowserFormTarget[];
+}
+
+export type BrowserFormOutcome =
+  | "action_sent"
+  | "outcome_unknown"
+  | "stale"
+  | "cancelled";
+
+export interface BrowserFormReview {
+  id: number;
+  form: string;
+  destination: BrowserFormTarget;
+  changes: {
+    label: string;
+    before: string | boolean;
+    after: string | boolean;
+  }[];
+}
+
+export type LocalBrowserRead = LocalFileIdentity & { page: LocalBrowserPage };
+
+export interface BrowserFormReceipt {
+  id: string;
+  destination: string;
+}
+
 interface DesktopLocalBrowser {
   open(request: LocalFileIdentity): Promise<void>;
   list(request: LocalFileIdentity): Promise<LocalBrowserPage[]>;
@@ -40,6 +78,23 @@ interface DesktopLocalBrowser {
   read(
     request: LocalFileIdentity & { page: LocalBrowserPage },
   ): Promise<{ text: string; incomplete: boolean } | null>;
+  forms?(request: LocalBrowserRead): Promise<BrowserForm[]>;
+  suggestForm?(
+    request: LocalBrowserRead & {
+      formId: string;
+      submitId: string;
+      instruction: string;
+    },
+  ): Promise<BrowserFormReview>;
+  submitForm?(
+    request: LocalBrowserRead & { review: number },
+  ): Promise<BrowserFormOutcome>;
+  pendingForm?(
+    request: LocalBrowserRead,
+  ): Promise<BrowserFormReceipt | undefined>;
+  acknowledgeForm?(
+    request: LocalBrowserRead & { receiptId: string },
+  ): Promise<void>;
 }
 
 export interface DesktopLocalFiles {

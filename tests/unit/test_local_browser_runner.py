@@ -71,8 +71,8 @@ def test_worker_accepts_submit_command_larger_than_form_snapshot_limit(
     runner, tmp_path, monkeypatch
 ):
     class Browser:
-        def __init__(self, profile):
-            pass
+        def __init__(self, profile, *, verified_forms):
+            assert not verified_forms
 
         async def action(self, name, url, tab_id, **kwargs):
             assert name == "submit_form"
@@ -648,6 +648,19 @@ const selectForm = () => {
     return run
 
 
+def test_form_page_submits_only_the_reviewed_changed_values_once(form_page_js):
+    form_page_js("""
+const {snapshot} = selectForm();
+const [{id}] = snapshot.fields;
+assert.equal(submitter.clicks ?? 0, 0);
+assert.equal(call("fill", {[id]: "17"}), true);
+assert.equal(call("click"), true);
+assert.equal(quantity.value, "17");
+assert.equal(call("click"), false);
+assert.equal(submitter.clicks, 1);
+""")
+
+
 def test_form_page_hides_sensitive_controls_and_stops_on_readback_mismatch(form_page_js):
     form_page_js("""
 const {candidate, snapshot} = selectForm();
@@ -1171,6 +1184,13 @@ def installed_browser(runner, monkeypatch):
     executable = Path(candidate)
     assert executable.is_absolute() and executable.is_file()
     monkeypatch.setattr(runner, "browser_executable", lambda: executable)
+    launch = runner.launch_browser
+    # A fresh test profile must not stop at Chromium's interactive search choice.
+    monkeypatch.setattr(
+        runner,
+        "launch_browser",
+        lambda args: launch([args[0], "--disable-search-engine-choice-screen", *args[1:]]),
+    )
 
 
 @pytest.mark.live
@@ -1351,6 +1371,154 @@ def test_local_browser_login_isolated_and_only_visible_text_is_read(
         finally:
             server.shutdown()
             thread.join()
+
+
+@pytest.mark.live
+@pytest.mark.parametrize("scenario", ["success", "lost", "csp-header", "csp-meta", "scripted"])
+def test_native_form_writes_business_record_once(runner, tmp_path, installed_browser, scenario):
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node.js is required to exercise the desktop submission")
+    transport = _RUNNER.parents[1] / "src" / "main" / "browser-submit.ts"
+    send = f"""
+import {{ readFileSync }} from 'node:fs';
+import {{ sendBrowserSubmission }} from {json.dumps(transport.as_uri())};
+const {{ submission, destination, page }} = JSON.parse(readFileSync(0, 'utf8'));
+console.log(await sendBrowserSubmission(submission, destination, page));
+"""
+    records = []
+    saved = threading.Event()
+
+    class Orders(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            markup = (
+                b'<!doctype html><title>Orders</title><form method="post" action="/save">'
+                b'<label>Quantity <input name="quantity" value="1"></label>'
+                b'<button type="submit" name="command" value="save">Save</button></form>'
+                b'<form><label>Search <input name="keyword"></label><button>Search</button></form>'
+            )
+            if scenario == "csp-meta":
+                markup = markup.replace(
+                    b"<title>",
+                    b"""<meta http-equiv="Content-Security-Policy" content="form-action 'none'"><title>""",
+                )
+                markup += b"<script>document.querySelector('meta').remove();</script>"
+            if scenario == "scripted":
+                markup += (
+                    b'<script>document.addEventListener("submit", (event) => {'
+                    b'event.preventDefault(); document.forms[0].action = "/wrong";'
+                    b"}, true);</script>"
+                )
+            self.send_response(200)
+            if scenario == "csp-header":
+                self.send_header(
+                    "Content-Security-Policy", "default-src 'none'; form-action 'none'"
+                )
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(markup)))
+            self.send_header("Set-Cookie", "fixture_session=alice; HttpOnly; SameSite=Strict")
+            self.end_headers()
+            self.wfile.write(markup)
+
+        def do_POST(self):
+            if self.headers.get("Cookie") != "fixture_session=alice":
+                self.send_error(403)
+                return
+            values = parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode())
+            records.append((self.path, values))
+            if scenario == "lost":
+                self.close_connection = True
+            else:
+                self.send_response(204)
+                self.end_headers()
+            saved.set()
+
+    async def verify(url):
+        worker = runner.LocalBrowser(tmp_path.resolve() / "profile", verified_forms=True)
+        try:
+            opened = await worker.action("open", "", "")
+            tab_id = opened["tabs"][0]["id"]
+            client = worker.connection()
+            attachment = await client.send(
+                "Target.attachToTarget", {"targetId": tab_id, "flatten": True}
+            )
+            session = runner.PageSession(client, attachment["sessionId"])
+            await session.send("Page.navigate", {"url": url})
+            clock = asyncio.get_running_loop()
+            deadline = clock.time() + 10
+            while True:
+                probe = await session.send(
+                    "Runtime.evaluate",
+                    {
+                        "expression": """({
+                            url: location.href,
+                            ready: document.readyState === "complete" && document.forms.length > 0,
+                        })""",
+                        "returnByValue": True,
+                    },
+                )
+                state = probe["result"].get("value", {})
+                if state.get("ready"):
+                    break
+                assert clock.time() < deadline, state
+                await asyncio.sleep(0.05)
+            assert state["url"] == url
+            await worker.tabs()
+            forms = (await worker.action("verified_forms", url, tab_id))["forms"]
+            if scenario in {"csp-header", "csp-meta", "scripted"}:
+                assert forms == []
+                return
+            assert len(forms) == 1
+            form = forms[0]
+            target = {"form_id": form["id"], "submit_id": form["submitters"][0]["id"]}
+            snapshot = await worker.action("form_snapshot", url, tab_id, **target)
+            assert records == []
+            request = {
+                **target,
+                "snapshot_id": snapshot["snapshot_id"],
+                "values": {snapshot["fields"][0]["id"]: "4"},
+            }
+            prepared = await worker.action("submit_verified_form", url, tab_id, **request)
+            payload = json.dumps(
+                {
+                    "submission": prepared["submission"],
+                    "destination": form["submitters"][0],
+                    "page": url,
+                }
+            )
+            reply = await asyncio.to_thread(
+                subprocess.run,
+                [node, "--experimental-strip-types", "--input-type=module", "-e", send],
+                input=payload,
+                text=True,
+                capture_output=True,
+                timeout=20,
+                check=True,
+            )
+            assert json.loads(reply.stdout) is (scenario == "success")
+            assert await asyncio.to_thread(saved.wait, 5)
+            with pytest.raises(runner.BrowserError, match="BROWSER_FORM_STALE"):
+                await worker.action("submit_verified_form", url, tab_id, **request)
+        finally:
+            await worker.close()
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Orders) as server:
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            asyncio.run(verify(f"http://127.0.0.1:{server.server_port}/orders"))
+        finally:
+            server.shutdown()
+            thread.join()
+    expected = (
+        [("/save", {"quantity": ["4"], "command": ["save"]})]
+        if scenario in {"success", "lost"}
+        else []
+    )
+    assert records == expected
 
 
 def test_prepared_upload_is_single_use_and_bound_to_the_file_input(runner, browser, tmp_path):
