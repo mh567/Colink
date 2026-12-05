@@ -8,6 +8,7 @@ import binascii
 import json
 import secrets
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal
 
@@ -18,6 +19,7 @@ from octop.infra.control.intranet_model import (
     DOCUMENT_SOURCE_SYSTEM,
     XLSX_RESULT_SYSTEM,
     document_prompt,
+    request_active_intranet_text,
     request_intranet_text,
     require_intranet_model,
     validate_document_result,
@@ -43,7 +45,7 @@ BROWSER_FORM_SYSTEM = (
 )
 
 
-def parse_browser_form_suggestion(
+def _parse_browser_form_suggestion(
     result: str, fields: list[dict[str, object]]
 ) -> dict[str, str | bool]:
     def unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
@@ -82,6 +84,28 @@ def parse_browser_form_suggestion(
             ErrorCode.LOCAL_BROWSER_QUERY_FAILED, "invalid browser form suggestion result"
         ) from None
     return values
+
+
+async def generate_browser_form_suggestion(
+    services: SharedServices,
+    models: HostModelFactory,
+    user: User,
+    *,
+    instruction: str,
+    fields: list[dict[str, object]],
+    authorize: Callable[[], None],
+) -> dict[str, str | bool]:
+    result = await request_active_intranet_text(
+        services,
+        models,
+        user,
+        prompt=json.dumps({"instruction": instruction, "fields": fields}, ensure_ascii=False),
+        system=BROWSER_FORM_SYSTEM,
+        authorize=authorize,
+        error_code=ErrorCode.LOCAL_BROWSER_QUERY_FAILED,
+        operation="browser form suggestion",
+    )
+    return _parse_browser_form_suggestion(result, fields)
 
 
 KNOWLEDGE_IMPORT_TIMEOUT_SECONDS = 120
@@ -477,16 +501,14 @@ class DeviceManager:
         fields: list[dict[str, object]],
         models: HostModelFactory,
     ) -> dict[str, str | bool]:
-        result = await self._request_browser_text(
+        return await generate_browser_form_suggestion(
+            self.services,
+            models,
             user,
-            device_id,
-            session_token,
-            models=models,
-            prompt=json.dumps({"instruction": instruction, "fields": fields}, ensure_ascii=False),
-            system=BROWSER_FORM_SYSTEM,
-            operation="browser form suggestion",
+            instruction=instruction,
+            fields=fields,
+            authorize=lambda: self.authorize_browser(user, device_id, session_token),
         )
-        return parse_browser_form_suggestion(result, fields)
 
     async def _request_browser_text(
         self,

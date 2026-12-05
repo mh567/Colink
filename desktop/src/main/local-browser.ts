@@ -534,17 +534,19 @@ export class LocalBrowser {
       check();
       if ((await this.authorize(request, check)) !== userId)
         throw new Error("BROWSER_NOT_AUTHORIZED");
-      const submission = (await worker.send(review.command)).submission;
-      if (!submission) throw new Error("BROWSER_FORM_STALE");
-      check();
-      if ((await this.authorize(request, check)) !== userId)
-        throw new Error("BROWSER_NOT_AUTHORIZED");
       const address = new URL(review.details.destination.action_url);
       address.search = "";
       address.hash = "";
       await receipt?.reserve({ id: randomUUID(), destination: address.href });
+      let submission: BrowserSubmission;
       try {
         check();
+        if ((await this.authorize(request, check)) !== userId)
+          throw new Error("BROWSER_NOT_AUTHORIZED");
+        const prepared = (await worker.send(review.command)).submission;
+        if (!prepared) throw new Error("BROWSER_FORM_STALE");
+        check();
+        submission = prepared;
       } catch (error) {
         await receipt?.clear();
         throw error;

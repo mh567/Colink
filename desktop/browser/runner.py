@@ -464,7 +464,7 @@ FORM_PAGE = r"""
         // An inert form preserves native serialization without running site event handlers.
         const inert = document.implementation.createHTMLDocument();
         const copy = inert.createElement("form");
-        let selected;
+        const clones = new Map();
         for (const node of formElements.call(form)) {
             if (node.matches(":disabled") || ["fieldset", "output"].includes(node.localName)) continue;
             const clone = inert.importNode(node, true);
@@ -476,13 +476,21 @@ FORM_PAGE = r"""
                 clone.value = node.value;
                 if (node.localName === "input") clone.checked = node.checked;
             }
-            for (const [changed, property, value] of changes)
-                if (changed === node) clone[property] = value;
             copy.append(clone);
-            if (node === submit.node) selected = clone;
+            clones.set(node, clone);
         }
-        if (!selected || (!(form.noValidate || submit.node.formNoValidate) && !copy.checkValidity()))
-            return null;
+        const selected = clones.get(submit.node);
+        if (!selected) return null;
+        const validate = !(form.noValidate || submit.node.formNoValidate);
+        for (const [node, property, value] of changes) {
+            const clone = clones.get(node);
+            if (!clone) return null;
+            clone[property] = value;
+            // The browser skips minlength for programmatic edits.
+            if (validate && property === "value" && clone.willValidate && clone.value &&
+                clone.value.length < clone.minLength) return null;
+        }
+        if (validate && !copy.checkValidity()) return null;
         const normalize = (text) => text.replace(/\r\n|\r|\n/g, "\r\n");
         return new URLSearchParams(Array.from(new FormData(copy, selected),
             ([key, value]) => [normalize(key), normalize(value)]));
@@ -878,7 +886,7 @@ class FormSession(PageSession):
         self.source = source
         self.loader = ""
         self.object_id = ""
-        self.snapshot: tuple[str, str, str] | None = None
+        self.snapshot: tuple[str, str, str, str] | None = None
         self.verified = False
 
     async def start(self) -> None:
@@ -1370,29 +1378,31 @@ class LocalBrowser:
                             "fields": public_fields(snapshot["fields"]),
                         }
                     )
-                    page.snapshot = (snapshot_id, form_id, submit_id)
+                    page.snapshot = (snapshot_id, form_id, submit_id, snapshot["action_url"])
                 else:
-                    if page.snapshot != (args["snapshot_id"], form_id, submit_id):
+                    stored, page.snapshot = page.snapshot, None
+                    if stored is None or stored[:3] != (args["snapshot_id"], form_id, submit_id):
                         raise BrowserError(blocked)
-                    page.snapshot = None
                     started_writing = True
                     if name == "submit_verified_form":
                         if not page.verified or self.observed_document(page) is None:
                             raise BrowserError(blocked)
-                        result = await page.call("prepareVerified", args["values"])
-                        if not isinstance(result, dict):
-                            raise BrowserError(blocked)
+                        # Cookie scope depends on the origin and path, not the query values.
+                        cookies = (await page.send("Network.getCookies", {"urls": [stored[3]]}))[
+                            "cookies"
+                        ]
                         if (await page.frame())["loaderId"] != page.loader or (
                             await self.selected_tab(tab_id)
                         )["url"] != source:
                             raise BrowserError(blocked)
-                        cookies = (
-                            await page.send("Network.getCookies", {"urls": [result["url"]]})
-                        )["cookies"]
+                        result = await page.call("prepareVerified", args["values"])
+                        if not isinstance(result, dict):
+                            raise BrowserError(blocked)
                         scoped_cookies = sorted(
                             [cookie for cookie in cookies if not cookie.get("partitionKey")],
                             key=lambda cookie: -len(cookie["path"]),
                         )
+                        completed = True
                         return {
                             "submission": {
                                 **result,

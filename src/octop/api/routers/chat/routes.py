@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
 from typing import Any
@@ -40,7 +39,7 @@ from octop.infra.agents.experts.catalog import (
 from octop.infra.agents.settings.profile import welcome_from_row
 from octop.infra.agents.teams import is_team_agent
 from octop.infra.agents.teams.welcome import team_host_welcome_payload
-from octop.infra.control.devices import BROWSER_FORM_SYSTEM, parse_browser_form_suggestion
+from octop.infra.control.devices import generate_browser_form_suggestion
 from octop.infra.control.intranet_model import (
     generate_chat_document_text,
     request_active_intranet_text,
@@ -78,9 +77,7 @@ def _authorize_local_material(
     return user
 
 
-async def _run_local_material(
-    request: Request, user: Any, generate: Coroutine[Any, Any, str]
-) -> LocalMaterialText:
+async def _run_local_request[T](request: Request, user: Any, generate: Coroutine[Any, Any, T]) -> T:
     async def wait_for_disconnect() -> None:
         while (await request.receive())["type"] != "http.disconnect":
             pass
@@ -98,11 +95,17 @@ async def _run_local_material(
             raise HTTPException(
                 status_code=499, detail=tr("private_requests.client_disconnected", locale)
             )
-        return LocalMaterialText(text=generation.result())
+        return generation.result()
     finally:
         generation.cancel()
         disconnected.cancel()
         await asyncio.gather(generation, disconnected, return_exceptions=True)
+
+
+async def _run_local_material(
+    request: Request, user: Any, generate: Coroutine[Any, Any, str]
+) -> LocalMaterialText:
+    return LocalMaterialText(text=await _run_local_request(request, user, generate))
 
 
 @private_body_router.post(
@@ -273,24 +276,19 @@ async def suggest_chat_browser_form(
         if "local_browser" not in employee.permissions:
             raise OctopError(ErrorCode.FORBIDDEN, "local browser operation not authorized")
 
-    fields = [field.model_dump() for field in body.fields]
-    result = await _run_local_material(
+    values = await _run_local_request(
         request,
         user,
-        request_active_intranet_text(
+        generate_browser_form_suggestion(
             server.services,
             require_host_models(server),
             user,
-            prompt=json.dumps(
-                {"instruction": body.instruction, "fields": fields}, ensure_ascii=False
-            ),
-            system=BROWSER_FORM_SYSTEM,
+            instruction=body.instruction,
+            fields=[field.model_dump() for field in body.fields],
             authorize=authorize,
-            error_code=ErrorCode.LOCAL_BROWSER_QUERY_FAILED,
-            operation="browser form suggestion",
         ),
     )
-    return BrowserFormSuggestResult(values=parse_browser_form_suggestion(result.text, fields))
+    return BrowserFormSuggestResult(values=values)
 
 
 router.include_router(private_body_router)

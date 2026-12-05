@@ -1374,7 +1374,9 @@ def test_local_browser_login_isolated_and_only_visible_text_is_read(
 
 
 @pytest.mark.live
-@pytest.mark.parametrize("scenario", ["success", "lost", "csp-header", "csp-meta", "scripted"])
+@pytest.mark.parametrize(
+    "scenario", ["success", "lost", "csp-header", "csp-meta", "scripted", "radio", "minlength"]
+)
 def test_native_form_writes_business_record_once(runner, tmp_path, installed_browser, scenario):
     node = shutil.which("node")
     if node is None:
@@ -1400,6 +1402,17 @@ console.log(await sendBrowserSubmission(submission, destination, page));
                 b'<button type="submit" name="command" value="save">Save</button></form>'
                 b'<form><label>Search <input name="keyword"></label><button>Search</button></form>'
             )
+            if scenario == "radio":
+                markup = markup.replace(
+                    b'<label>Quantity <input name="quantity" value="1"></label>',
+                    b'<label>Pickup <input type="radio" name="delivery" value="pickup"></label>'
+                    b'<label>Courier <input type="radio" name="delivery" value="courier" checked></label>',
+                )
+            if scenario == "minlength":
+                markup = markup.replace(
+                    b'name="quantity" value="1"',
+                    b'name="quantity" value="123456" minlength="6" required',
+                )
             if scenario == "csp-meta":
                 markup = markup.replace(
                     b"<title>",
@@ -1479,8 +1492,12 @@ console.log(await sendBrowserSubmission(submission, destination, page));
             request = {
                 **target,
                 "snapshot_id": snapshot["snapshot_id"],
-                "values": {snapshot["fields"][0]["id"]: "4"},
+                "values": {snapshot["fields"][0]["id"]: "pickup" if scenario == "radio" else "4"},
             }
+            if scenario == "minlength":
+                with pytest.raises(runner.BrowserError, match="BROWSER_FORM_STALE"):
+                    await worker.action("submit_verified_form", url, tab_id, **request)
+                return
             prepared = await worker.action("submit_verified_form", url, tab_id, **request)
             payload = json.dumps(
                 {
@@ -1498,7 +1515,7 @@ console.log(await sendBrowserSubmission(submission, destination, page));
                 timeout=20,
                 check=True,
             )
-            assert json.loads(reply.stdout) is (scenario == "success")
+            assert json.loads(reply.stdout) is (scenario in {"success", "radio"})
             assert await asyncio.to_thread(saved.wait, 5)
             with pytest.raises(runner.BrowserError, match="BROWSER_FORM_STALE"):
                 await worker.action("submit_verified_form", url, tab_id, **request)
@@ -1513,11 +1530,11 @@ console.log(await sendBrowserSubmission(submission, destination, page));
         finally:
             server.shutdown()
             thread.join()
-    expected = (
-        [("/save", {"quantity": ["4"], "command": ["save"]})]
-        if scenario in {"success", "lost"}
-        else []
-    )
+    expected = []
+    if scenario == "radio":
+        expected = [("/save", {"delivery": ["pickup"], "command": ["save"]})]
+    elif scenario in {"success", "lost"}:
+        expected = [("/save", {"quantity": ["4"], "command": ["save"]})]
     assert records == expected
 
 

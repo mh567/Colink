@@ -153,8 +153,17 @@ test("requires a fresh, scoped review and never replays an uncertain submission"
   const folder = await mkdtemp(join(tmpdir(), "colink-browser-"));
   t.after(() => rm(folder, { recursive: true, force: true }));
   let server = "http://127.0.0.1:1234/";
-  const receipt = (userId: number) =>
-    browserSubmissionReceipt(folder, server, userId, true);
+  let changeWhileReserving = false;
+  const receipt = (userId: number) => {
+    const store = browserSubmissionReceipt(folder, server, userId, true);
+    return {
+      ...store,
+      async reserve(entry: Parameters<typeof store.reserve>[0]) {
+        await store.reserve(entry);
+        if (changeWhileReserving) changed = true;
+      },
+    };
+  };
   const field = {
     id: "c2",
     label: "Quantity",
@@ -261,6 +270,16 @@ test("requires a fresh, scoped review and never replays an uncertain submission"
   );
   changed = false;
   assert.equal(submissions, 0);
+  const beforeReservation = await suggest();
+  changeWhileReserving = true;
+  await assert.rejects(
+    browser.submitForm({ ...read, review: beforeReservation.id }, async () => true),
+    /BROWSER_FORM_STALE/,
+  );
+  assert.equal(submissions, 0);
+  assert.equal(await receipt(1).pending(), undefined);
+  changeWhileReserving = false;
+  changed = false;
   const valid = await suggest();
   assert.deepEqual(valid.changes, [
     { label: "Quantity", before: "1", after: "4" },
