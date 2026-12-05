@@ -1,5 +1,8 @@
 import { contextBridge, ipcRenderer } from "electron";
 import type {
+  BrowserFormAcknowledgment,
+  BrowserFormSubmission,
+  BrowserFormSuggestion,
   DocumentCreation,
   LocalArtifact,
   LocalBrowserRead,
@@ -19,6 +22,16 @@ contextBridge.exposeInMainWorld("colinkDesktop", {
       ipcRenderer.invoke("colink:browser-activate", request, foreground),
     read: (request: LocalBrowserRead) =>
       ipcRenderer.invoke("colink:browser-read", request),
+    forms: (request: LocalBrowserRead) =>
+      ipcRenderer.invoke("colink:browser-forms", request),
+    suggestForm: (request: BrowserFormSuggestion) =>
+      ipcRenderer.invoke("colink:browser-suggest-form", request),
+    submitForm: (request: BrowserFormSubmission) =>
+      ipcRenderer.invoke("colink:browser-submit-form", request),
+    pendingForm: (request: LocalBrowserRead) =>
+      ipcRenderer.invoke("colink:browser-pending-form", request),
+    acknowledgeForm: (request: BrowserFormAcknowledgment) =>
+      ipcRenderer.invoke("colink:browser-acknowledge-form", request),
   },
   localFiles: {
     select: (request: ScopeSelection) =>

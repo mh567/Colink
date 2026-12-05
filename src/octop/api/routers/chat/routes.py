@@ -9,6 +9,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
+from pydantic import Field
 
 from octop.api.common.agent import assert_agent_access, require_agent_owner_row
 from octop.api.common.private_body import PrivateBodyRoute
@@ -23,6 +24,7 @@ from octop.api.routers.chat.models import (
     PolishBody,
 )
 from octop.api.routers.chat.sse import format_sse
+from octop.api.routers.devices import BrowserFormSuggestBody, BrowserFormSuggestResult
 from octop.i18n import error_message, tr
 from octop.i18n.domains.slash import tr as slash_tr
 from octop.i18n.domains.stream import format_stream_error
@@ -37,12 +39,13 @@ from octop.infra.agents.experts.catalog import (
 from octop.infra.agents.settings.profile import welcome_from_row
 from octop.infra.agents.teams import is_team_agent
 from octop.infra.agents.teams.welcome import team_host_welcome_payload
+from octop.infra.control.devices import generate_browser_form_suggestion
 from octop.infra.control.intranet_model import (
     generate_chat_document_text,
     request_active_intranet_text,
 )
 from octop.infra.control.local_material import LOCAL_MATERIAL_SYSTEM, build_local_material_prompt
-from octop.infra.errors import ErrorCode
+from octop.infra.errors import ErrorCode, OctopError
 from octop.infra.gateway.hitl.coordinator import (
     HitlChannelCoordinator,
     HitlStreamContext,
@@ -59,19 +62,22 @@ private_body_router = APIRouter(route_class=PrivateBodyRoute)
 logger = logging.getLogger(__name__)
 
 
+class ChatBrowserFormBody(BrowserFormSuggestBody):
+    thread_id: str | None = Field(default=None, min_length=1, max_length=128)
+
+
 def _authorize_local_material(
     request: Request, server: Any, agent_id: str, thread_id: str | None
-) -> None:
+) -> Any:
     user = authenticate_request(request, server)
     if thread_id is None:
         assert_agent_access(server, agent_id, user)
     else:
         _require_thread(server, agent_id, thread_id, user, None)
+    return user
 
 
-async def _run_local_material(
-    request: Request, user: Any, generate: Coroutine[Any, Any, str]
-) -> LocalMaterialText:
+async def _run_local_request[T](request: Request, user: Any, generate: Coroutine[Any, Any, T]) -> T:
     async def wait_for_disconnect() -> None:
         while (await request.receive())["type"] != "http.disconnect":
             pass
@@ -89,11 +95,17 @@ async def _run_local_material(
             raise HTTPException(
                 status_code=499, detail=tr("private_requests.client_disconnected", locale)
             )
-        return LocalMaterialText(text=generation.result())
+        return generation.result()
     finally:
         generation.cancel()
         disconnected.cancel()
         await asyncio.gather(generation, disconnected, return_exceptions=True)
+
+
+async def _run_local_material(
+    request: Request, user: Any, generate: Coroutine[Any, Any, str]
+) -> LocalMaterialText:
+    return LocalMaterialText(text=await _run_local_request(request, user, generate))
 
 
 @private_body_router.post(
@@ -243,6 +255,40 @@ async def answer_local_material(
         )
 
     return await _run_local_material(request, user, answer())
+
+
+@private_body_router.post(
+    "/agents/{agent_id}/chat/local-browser-form",
+    summary="Suggest values for selected local web form fields",
+)
+async def suggest_chat_browser_form(
+    agent_id: str,
+    body: ChatBrowserFormBody,
+    request: Request,
+    user: Any = Depends(current_user),
+    server: OctopServer = Depends(get_server),
+) -> BrowserFormSuggestResult:
+    """Requires local browser permission and access to the agent and conversation."""
+    assert server.services is not None
+
+    def authorize() -> None:
+        employee = _authorize_local_material(request, server, agent_id, body.thread_id)
+        if "local_browser" not in employee.permissions:
+            raise OctopError(ErrorCode.FORBIDDEN, "local browser operation not authorized")
+
+    values = await _run_local_request(
+        request,
+        user,
+        generate_browser_form_suggestion(
+            server.services,
+            require_host_models(server),
+            user,
+            instruction=body.instruction,
+            fields=[field.model_dump() for field in body.fields],
+            authorize=authorize,
+        ),
+    )
+    return BrowserFormSuggestResult(values=values)
 
 
 router.include_router(private_body_router)

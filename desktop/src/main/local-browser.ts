@@ -1,20 +1,61 @@
 import { spawn } from "node:child_process";
-import { mkdtemp, realpath, rm, stat } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { constants } from "node:fs";
+import {
+  link,
+  mkdtemp,
+  open,
+  realpath,
+  rm,
+  stat,
+  unlink,
+  writeFile,
+} from "node:fs/promises";
 import { join } from "node:path";
 import type {
+  BrowserForm,
+  BrowserFormField,
+  BrowserFormOutcome,
+  BrowserFormReceipt,
+  BrowserFormAcknowledgment,
+  BrowserFormReview,
+  BrowserFormSubmission,
+  BrowserFormSuggestion,
+  BrowserFormValue,
   LocalBrowserPage,
   LocalBrowserRead,
   ScopeSession,
 } from "../shared/bridge.js";
+import {
+  sendBrowserSubmission,
+  type BrowserSubmission,
+} from "./browser-submit.js";
 import { portableLaunch, windowsJobArguments } from "./sidecar.js";
 
 type Command =
   | { action: "open" | "list" | "discard_query" }
   | {
-      action: "activate_query" | "prepare_query" | "query_prepared";
+      action:
+        | "activate_query"
+        | "prepare_query"
+        | "query_prepared"
+        | "verified_forms";
       tab_id: string;
       url: string;
-    };
+    }
+  | (FormTarget & { action: "form_snapshot" })
+  | (FormTarget & {
+      action: "submit_verified_form";
+      snapshot_id: string;
+      values: Record<string, BrowserFormValue>;
+    });
+
+type FormTarget = {
+  tab_id: string;
+  url: string;
+  form_id: string;
+  submit_id: string;
+};
 
 type WorkerPage = Omit<LocalBrowserPage, "selection">;
 type Reply = {
@@ -23,6 +64,17 @@ type Reply = {
   text?: string;
   incomplete?: boolean;
   error?: string;
+  forms?: BrowserForm[];
+  form_id?: string;
+  submit_id?: string;
+  snapshot_id?: string;
+  form_label?: string;
+  submit_label?: string;
+  action_url?: string;
+  method?: string;
+  target?: string;
+  fields?: BrowserFormField[];
+  submission?: BrowserSubmission;
 };
 
 interface Worker {
@@ -30,10 +82,86 @@ interface Worker {
   stop(): void | Promise<void>;
 }
 
+interface SubmissionReceipt {
+  pending(): Promise<BrowserFormReceipt | undefined>;
+  reserve(receipt: BrowserFormReceipt): Promise<void>;
+  clear(): Promise<void>;
+}
+
+export function browserSubmissionReceipt(
+  root: string,
+  server: string,
+  userId: number,
+  bundled: boolean,
+): SubmissionReceipt {
+  // A fixed-length filename keeps server URLs out of paths and isolates equal user IDs across servers.
+  const namespace = bundled
+    ? "bundled"
+    : createHash("sha256").update(server).digest("hex");
+  const path = join(root, `browser-pending-${namespace}-${userId}`);
+  const missing = (error: unknown) =>
+    (error as NodeJS.ErrnoException).code === "ENOENT";
+  return {
+    async pending() {
+      try {
+        const handle = await open(
+          path,
+          constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0),
+        );
+        try {
+          const entry = await handle.stat();
+          if (!entry.isFile() || entry.size > 32768)
+            throw new Error("BROWSER_TASK_FAILED");
+          const receipt = JSON.parse(
+            await handle.readFile("utf8"),
+          ) as BrowserFormReceipt;
+          if (
+            typeof receipt?.id !== "string" ||
+            typeof receipt.destination !== "string"
+          )
+            throw new Error("BROWSER_TASK_FAILED");
+          return receipt;
+        } finally {
+          await handle.close();
+        }
+      } catch (error) {
+        if (missing(error)) return undefined;
+        throw error;
+      }
+    },
+    async reserve(receipt) {
+      const temporary = `${path}-${receipt.id}`;
+      try {
+        await writeFile(temporary, JSON.stringify(receipt), {
+          flag: "wx",
+          mode: 0o600,
+          flush: true,
+        });
+        await link(temporary, path);
+      } finally {
+        await rm(temporary, { force: true });
+      }
+    },
+    async clear() {
+      try {
+        await unlink(path);
+      } catch (error) {
+        if (!missing(error)) throw error;
+      }
+    },
+  };
+}
+
 export class LocalBrowser {
   private active?: { userId: number; worker: Worker };
   private listed?: { scope: string; pages: LocalBrowserPage[] };
   private prepared?: LocalBrowserPage;
+  private formList?: { page: LocalBrowserPage; forms: BrowserForm[] };
+  private review?: {
+    page: LocalBrowserPage;
+    details: BrowserFormReview;
+    command: Extract<Command, { action: "submit_verified_form" }>;
+  };
   private revision = 0;
   private selection = 0;
   private busy = false;
@@ -43,16 +171,24 @@ export class LocalBrowser {
   constructor(
     private readonly verify: (scope: ScopeSession) => Promise<number>,
     private readonly start: () => Promise<Worker>,
+    private readonly receipt?: (userId: number) => SubmissionReceipt,
+    private readonly dispatch = sendBrowserSubmission,
   ) {}
 
   clear(keepBrowser = false): void {
     this.revision++;
     this.listed = undefined;
     this.prepared = undefined;
+    this.clearForm();
     if (!keepBrowser) {
       if (this.active) this.stop(this.active.worker);
       this.active = undefined;
     }
+  }
+
+  private clearForm(): void {
+    this.formList = undefined;
+    this.review = undefined;
   }
 
   async shutdown(): Promise<void> {
@@ -126,6 +262,7 @@ export class LocalBrowser {
     const opening = this.run(scope, async (userId, check) => {
       this.listed = undefined;
       this.prepared = undefined;
+      this.clearForm();
       if (this.active?.userId !== userId) {
         if (this.active) this.stop(this.active.worker);
         this.active = undefined;
@@ -162,6 +299,7 @@ export class LocalBrowser {
       const worker = this.owned(userId);
       this.listed = undefined;
       this.prepared = undefined;
+      this.clearForm();
       const { tabs } = await worker.send({ action: "list" });
       check();
       if (!Array.isArray(tabs)) throw new Error("BROWSER_TASK_FAILED");
@@ -200,6 +338,7 @@ export class LocalBrowser {
       const page = this.selectedPage(request);
       const target = { tab_id: page.id, url: page.url };
       this.prepared = undefined;
+      this.clearForm();
       if (foreground) {
         await worker.send({ action: "activate_query", ...target });
         check();
@@ -220,6 +359,7 @@ export class LocalBrowser {
       if (this.prepared !== page) throw new Error("BROWSER_READ_BLOCKED");
       const target = { tab_id: page.id, url: page.url };
       this.prepared = undefined;
+      this.clearForm();
       let confirmed = false;
       try {
         check();
@@ -251,6 +391,217 @@ export class LocalBrowser {
       return { text: result.text, incomplete: result.incomplete };
     });
   }
+
+  forms(request: LocalBrowserRead): Promise<BrowserForm[]> {
+    return this.run(request, async (userId, check) => {
+      const worker = this.owned(userId);
+      const page = this.selectedPage(request);
+      this.prepared = undefined;
+      this.clearForm();
+      if (await this.receipt?.(userId).pending())
+        throw new Error("BROWSER_FORM_OUTCOME_UNKNOWN");
+      check();
+      const result = await worker.send({
+        action: "verified_forms",
+        tab_id: page.id,
+        url: page.url,
+      });
+      check();
+      if (result.url !== page.url || !Array.isArray(result.forms))
+        throw new Error("BROWSER_READ_BLOCKED");
+      const forms = result.forms.map(({ id, label, submitters }) => ({
+        id,
+        label,
+        submitters,
+      }));
+      this.formList = { page, forms };
+      return forms;
+    });
+  }
+
+  suggestForm(
+    request: BrowserFormSuggestion,
+    suggest: (
+      instruction: string,
+      fields: BrowserFormField[],
+    ) => Promise<unknown>,
+  ): Promise<BrowserFormReview> {
+    return this.run(request, async (userId, check) => {
+      const worker = this.owned(userId);
+      const page = this.selectedPage(request);
+      this.review = undefined;
+      const form = this.formList?.forms.find(({ id }) => id === request.formId);
+      const submitter = form?.submitters.find(
+        ({ id }) => id === request.submitId,
+      );
+      if (this.formList?.page !== page || !form || !submitter)
+        throw new Error("BROWSER_FORM_STALE");
+      const instruction =
+        typeof request.instruction === "string" && request.instruction.trim();
+      if (!instruction || instruction.length > 8000)
+        throw new Error("BROWSER_INVALID_REQUEST");
+      const target = {
+        tab_id: page.id,
+        url: page.url,
+        form_id: form.id,
+        submit_id: submitter.id,
+      };
+      const snapshot = await worker.send({
+        action: "form_snapshot",
+        ...target,
+      });
+      check();
+      if (
+        snapshot.url !== page.url ||
+        snapshot.form_id !== form.id ||
+        snapshot.submit_id !== submitter.id ||
+        !snapshot.snapshot_id ||
+        snapshot.form_label !== form.label ||
+        snapshot.submit_label !== submitter.label ||
+        snapshot.action_url !== submitter.action_url ||
+        snapshot.method !== submitter.method ||
+        snapshot.target !== submitter.target ||
+        !Array.isArray(snapshot.fields)
+      )
+        throw new Error("BROWSER_FORM_STALE");
+      if ((await this.authorize(request, check)) !== userId)
+        throw new Error("BROWSER_NOT_AUTHORIZED");
+      const proposed = await suggest(instruction, snapshot.fields);
+      check();
+      if (!proposed || typeof proposed !== "object" || Array.isArray(proposed))
+        throw new Error("BROWSER_FORM_SUGGEST_FAILED");
+      const values: Record<string, BrowserFormValue> = Object.create(null);
+      const changes: BrowserFormReview["changes"] = [];
+      for (const [id, value] of Object.entries(proposed)) {
+        const field = snapshot.fields.find((field) => field.id === id);
+        if (
+          !field ||
+          (field.type === "checkbox"
+            ? typeof value !== "boolean"
+            : typeof value !== "string") ||
+          ((field.type === "radio" || field.type === "select") &&
+            !field.options.some((option) => option.value === value))
+        )
+          throw new Error("BROWSER_FORM_SUGGEST_FAILED");
+        if (field.value === value) continue;
+        values[id] = value;
+        changes.push({ label: field.label, before: field.value, after: value });
+      }
+      if (!changes.length) throw new Error("BROWSER_FORM_NO_CHANGES");
+      const details = {
+        id: ++this.selection,
+        form: form.label,
+        destination: submitter,
+        changes,
+      };
+      this.review = {
+        page,
+        details,
+        command: {
+          action: "submit_verified_form",
+          ...target,
+          snapshot_id: snapshot.snapshot_id,
+          values,
+        },
+      };
+      return details;
+    });
+  }
+
+  submitForm(
+    request: BrowserFormSubmission,
+    confirm: (
+      review: BrowserFormReview,
+      page: LocalBrowserPage,
+    ) => Promise<boolean>,
+  ): Promise<BrowserFormOutcome> {
+    return this.run(request, async (userId, check) => {
+      const worker = this.owned(userId);
+      const page = this.selectedPage(request);
+      const review = this.review;
+      if (
+        !review ||
+        review.page !== page ||
+        request.review !== review.details.id
+      )
+        throw new Error("BROWSER_FORM_STALE");
+      this.clearForm();
+      const receipt = this.receipt?.(userId);
+      if (await receipt?.pending())
+        throw new Error("BROWSER_FORM_OUTCOME_UNKNOWN");
+      check();
+      if (!(await confirm(review.details, page))) return "cancelled";
+      check();
+      if ((await this.authorize(request, check)) !== userId)
+        throw new Error("BROWSER_NOT_AUTHORIZED");
+      const address = new URL(review.details.destination.action_url);
+      address.search = "";
+      address.hash = "";
+      await receipt?.reserve({ id: randomUUID(), destination: address.href });
+      let submission: BrowserSubmission;
+      try {
+        check();
+        if ((await this.authorize(request, check)) !== userId)
+          throw new Error("BROWSER_NOT_AUTHORIZED");
+        const prepared = (await worker.send(review.command)).submission;
+        if (!prepared) throw new Error("BROWSER_FORM_STALE");
+        check();
+        submission = prepared;
+      } catch (error) {
+        await receipt?.clear();
+        throw error;
+      }
+      let outcome: BrowserFormOutcome;
+      try {
+        outcome = (await this.dispatch(
+          submission,
+          review.details.destination,
+          page.url,
+        ))
+          ? "action_sent"
+          : "outcome_unknown";
+      } catch (error) {
+        outcome =
+          error instanceof Error && error.message === "BROWSER_FORM_STALE"
+            ? "stale"
+            : "outcome_unknown";
+      }
+      if (outcome !== "outcome_unknown") {
+        try {
+          await receipt?.clear();
+        } catch {
+          return "outcome_unknown";
+        }
+      }
+      return outcome;
+    });
+  }
+
+  pendingForm(
+    request: LocalBrowserRead,
+  ): Promise<BrowserFormReceipt | undefined> {
+    return this.run(request, async (userId, check) => {
+      this.owned(userId);
+      this.selectedPage(request);
+      const pending = await this.receipt?.(userId).pending();
+      check();
+      return pending;
+    });
+  }
+
+  acknowledgeForm(request: BrowserFormAcknowledgment): Promise<void> {
+    return this.run(request, async (userId, check) => {
+      this.owned(userId);
+      this.selectedPage(request);
+      this.clearForm();
+      const receipt = this.receipt?.(userId);
+      const pending = await receipt?.pending();
+      if (!pending || pending.id !== request.receiptId)
+        throw new Error("BROWSER_FORM_STALE");
+      check();
+      await receipt!.clear();
+    });
+  }
 }
 
 function conversation(scope: ScopeSession): string {
@@ -272,7 +623,7 @@ export async function startBrowserWorker(
   if (!valid) throw new Error("BROWSER_RUNTIME_UNAVAILABLE");
   const profile = await mkdtemp(join(dataRoot, "browser-"));
   const windows = process.platform === "win32";
-  const args = ["--private-debug-pipe", "--profile", profile];
+  const args = ["--private-debug-pipe", "--verified-forms", "--profile", profile];
   // Pass desktop and browser discovery settings without inheriting service credentials.
   const env: NodeJS.ProcessEnv = { PYTHONUTF8: "1" };
   for (const key of [
@@ -345,8 +696,10 @@ export async function startBrowserWorker(
     clearTimeout(forceStop);
     if (!windows) kill();
     pending?.finish(new Error("BROWSER_NOT_OPEN"));
-    void rm(profile, { force: true, recursive: true, maxRetries: 3 })
-      .then(() => finished(true), () => finished(false));
+    void rm(profile, { force: true, recursive: true, maxRetries: 3 }).then(
+      () => finished(true),
+      () => finished(false),
+    );
   });
   child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
     if (!pending || (output += chunk).length > 1024 * 1024) {

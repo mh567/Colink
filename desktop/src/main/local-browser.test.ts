@@ -1,7 +1,10 @@
 import { strict as assert } from "node:assert";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 
-import { LocalBrowser } from "./local-browser.js";
+import { browserSubmissionReceipt, LocalBrowser } from "./local-browser.js";
 const scope = {
   accessToken: "alice",
   agentId: "agent",
@@ -122,17 +125,20 @@ test("activation targets only the listed tab of the current conversation", async
 test("binds the chosen page before the employee sends the question", async () => {
   let record = "first";
   let prepared = "";
-  const browser = new LocalBrowser(async () => 1, async () => ({
-    async send({ action }) {
-      if (action === "prepare_query") prepared = record;
-      if (action === "query_prepared") {
-        if (prepared !== record) throw new Error("BROWSER_READ_BLOCKED");
-        return { url: page.url, text: record, incomplete: false };
-      }
-      return { tabs: [page] };
-    },
-    stop() {},
-  }));
+  const browser = new LocalBrowser(
+    async () => 1,
+    async () => ({
+      async send({ action }) {
+        if (action === "prepare_query") prepared = record;
+        if (action === "query_prepared") {
+          if (prepared !== record) throw new Error("BROWSER_READ_BLOCKED");
+          return { url: page.url, text: record, incomplete: false };
+        }
+        return { tabs: [page] };
+      },
+      stop() {},
+    }),
+  );
   await browser.open(scope);
   const [selected] = await browser.list(scope);
   await browser.activate({ ...scope, page: selected });
@@ -141,6 +147,173 @@ test("binds the chosen page before the employee sends the question", async () =>
     browser.read({ ...scope, page: selected }, async () => true),
     /BROWSER_READ_BLOCKED/,
   );
+});
+
+test("requires a fresh, scoped review and never replays an uncertain submission", async (t) => {
+  const folder = await mkdtemp(join(tmpdir(), "colink-browser-"));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  let server = "http://127.0.0.1:1234/";
+  let changeWhileReserving = false;
+  const receipt = (userId: number) => {
+    const store = browserSubmissionReceipt(folder, server, userId, true);
+    return {
+      ...store,
+      async reserve(entry: Parameters<typeof store.reserve>[0]) {
+        await store.reserve(entry);
+        if (changeWhileReserving) changed = true;
+      },
+    };
+  };
+  const field = {
+    id: "c2",
+    label: "Quantity",
+    type: "text" as const,
+    value: "1",
+    options: [],
+  };
+  const target = {
+    id: "c3",
+    label: "Save",
+    action_url: `${page.url}/save`,
+    method: "post",
+    target: "_self",
+  };
+  let savedQuantity = "1";
+  let submissions = 0;
+  let changed = false;
+  const create = () =>
+    new LocalBrowser(
+      async () => 1,
+      async () => ({
+        async send(command) {
+          const { action } = command;
+          if (action === "verified_forms")
+            return {
+              url: page.url,
+              forms: [{ id: "c1", label: "Order", submitters: [target] }],
+            };
+          if (action === "form_snapshot")
+            return {
+              url: page.url,
+              form_id: "c1",
+              submit_id: "c3",
+              snapshot_id: "snapshot",
+              form_label: "Order",
+              submit_label: "Save",
+              action_url: target.action_url,
+              method: "post",
+              target: "_self",
+              fields: [field],
+            };
+          if (action === "submit_verified_form") {
+            if (changed) throw new Error("BROWSER_FORM_STALE");
+            return {
+              submission: {
+                url: target.action_url,
+                method: "POST" as const,
+                body: new URLSearchParams({
+                  quantity: String(command.values.c2),
+                }).toString(),
+                cookies: [],
+              },
+            };
+          }
+          return { tabs: [page] };
+        },
+        stop() {},
+      }),
+      receipt,
+      async ({ body }) => {
+        submissions++;
+        savedQuantity = new URLSearchParams(body).get("quantity")!;
+        return false;
+      },
+    );
+  const browser = create();
+  await browser.open(scope);
+  const [selected] = await browser.list(scope);
+  const read = { ...scope, page: selected };
+  const form = {
+    ...read,
+    formId: "c1",
+    submitId: "c3",
+    instruction: "Set quantity to 4",
+  };
+  const suggest = async () => {
+    await browser.forms(read);
+    return browser.suggestForm(form, async () => ({ c2: "4" }));
+  };
+  const denied = await suggest();
+  const request = { ...read, review: denied.id };
+  await assert.rejects(
+    browser.submitForm(
+      { ...request, conversationId: "another" },
+      async () => true,
+    ),
+  );
+  assert.equal(
+    await browser.submitForm(request, async () => false),
+    "cancelled",
+  );
+  await assert.rejects(
+    browser.submitForm(request, async () => true),
+    /BROWSER_FORM_STALE/,
+  );
+  assert.equal(savedQuantity, "1");
+  const stale = await suggest();
+  await assert.rejects(
+    browser.submitForm({ ...read, review: stale.id }, async () => {
+      changed = true;
+      return true;
+    }),
+    /BROWSER_FORM_STALE/,
+  );
+  changed = false;
+  assert.equal(submissions, 0);
+  const beforeReservation = await suggest();
+  changeWhileReserving = true;
+  await assert.rejects(
+    browser.submitForm({ ...read, review: beforeReservation.id }, async () => true),
+    /BROWSER_FORM_STALE/,
+  );
+  assert.equal(submissions, 0);
+  assert.equal(await receipt(1).pending(), undefined);
+  changeWhileReserving = false;
+  changed = false;
+  const valid = await suggest();
+  assert.deepEqual(valid.changes, [
+    { label: "Quantity", before: "1", after: "4" },
+  ]);
+  const sent = { ...read, review: valid.id };
+  assert.equal(
+    await browser.submitForm(sent, async () => true),
+    "outcome_unknown",
+  );
+  await assert.rejects(
+    browser.submitForm(sent, async () => true),
+    /BROWSER_FORM_STALE/,
+  );
+  await browser.shutdown();
+  server = "http://127.0.0.1:2345/";
+  const restarted = create();
+  await restarted.open(scope);
+  const [reopened] = await restarted.list(scope);
+  const afterRestart = { ...scope, page: reopened };
+  await assert.rejects(
+    restarted.forms(afterRestart),
+    /BROWSER_FORM_OUTCOME_UNKNOWN/,
+  );
+  assert.equal(await receipt(2).pending(), undefined);
+  const pending = await restarted.pendingForm(afterRestart);
+  assert.equal(pending?.destination, target.action_url);
+  await assert.rejects(
+    restarted.acknowledgeForm({ ...afterRestart, receiptId: "different" }),
+    /BROWSER_FORM_STALE/,
+  );
+  await restarted.acknowledgeForm({ ...afterRestart, receiptId: pending!.id });
+  assert.equal((await restarted.forms(afterRestart)).length, 1);
+  assert.equal(savedQuantity, "4");
+  assert.equal(submissions, 1);
 });
 
 test("a failed login profile cleanup blocks the next employee's browser", async () => {

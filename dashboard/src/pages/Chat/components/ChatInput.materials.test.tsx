@@ -277,6 +277,73 @@ it("answers from the explicitly chosen local browser page in the composer", asyn
   expect(onSend).not.toHaveBeenCalled();
 });
 
+it("shows field changes in the composer and requires checking an uncertain submission", async () => {
+  const url = "https://inventory.example.test/orders";
+  const page = { id: "tab-1", title: "Inventory", url, selection: 1 };
+  const destination = {
+    id: "save",
+    label: "Save",
+    action_url: `${url}/save`,
+    method: "post",
+    target: "_self",
+  };
+  const browser = {
+    list: vi.fn().mockResolvedValue([page]),
+    activate: vi.fn().mockResolvedValue(undefined),
+    forms: vi
+      .fn()
+      .mockResolvedValue([
+        { id: "order", label: "Order", submitters: [destination] },
+      ]),
+    suggestForm: vi.fn().mockResolvedValue({
+      id: 2,
+      form: "Order",
+      destination,
+      changes: [{ label: "Quantity", before: "1", after: "4" }],
+    }),
+    submitForm: vi.fn().mockResolvedValue("outcome_unknown"),
+    pendingForm: vi
+      .fn()
+      .mockResolvedValue({ id: "receipt", destination: `${url}/previous` }),
+    acknowledgeForm: vi.fn().mockResolvedValue(undefined),
+  };
+  Object.assign(window.colinkDesktop!, { localBrowser: browser });
+  const onSend = vi.fn();
+  render(composer({ onSend, initialText: "Set quantity to 4" }));
+  fireEvent.click(screen.getByRole("button", { name: "Use on this computer" }));
+  fireEvent.click(
+    await screen.findByRole("menuitem", { name: "Local web page" }),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Refresh tabs" }));
+  fireEvent.click(await screen.findByRole("button", { name: /Inventory/ }));
+  fireEvent.click(await screen.findByRole("button", { name: "Form filling" }));
+  const readForms = await screen.findByRole("button", { name: "Read forms" });
+  const panel = within(readForms.closest<HTMLElement>("[role=dialog]")!);
+  fireEvent.click(readForms);
+  await waitFor(() =>
+    expect(
+      panel.getByRole("button", { name: "Generate field suggestions" }),
+    ).toBeEnabled(),
+  );
+  fireEvent.click(
+    panel.getByRole("button", { name: "Generate field suggestions" }),
+  );
+  expect(await panel.findByText('Quantity: "1" → "4"')).toBeInTheDocument();
+  expect(browser.submitForm).not.toHaveBeenCalled();
+  fireEvent.click(panel.getByRole("button", { name: "Submit form" }));
+  expect(
+    await panel.findByText(
+      "Check the business page for the previous submission before starting another.",
+    ),
+  ).toBeInTheDocument();
+  expect(
+    panel.queryByRole("button", { name: "Submit form" }),
+  ).not.toBeInTheDocument();
+  expect(browser.submitForm).toHaveBeenCalledTimes(1);
+  expect(await panel.findByText(`${url}/previous`)).toBeInTheDocument();
+  expect(onSend).not.toHaveBeenCalled();
+});
+
 it("blocks a web page question until ordinary attachments are removed", async () => {
   const page = {
     id: "tab-1",

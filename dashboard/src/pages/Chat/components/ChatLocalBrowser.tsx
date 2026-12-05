@@ -1,7 +1,13 @@
 import { Button, Modal, Space, Typography } from "antd";
-import { ExternalLink, RefreshCw, X } from "lucide-react";
+import { ClipboardPen, ExternalLink, RefreshCw, X } from "lucide-react";
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import type { LocalBrowserPage } from "../../../api/desktop";
+import {
+  desktopLocalBrowser,
+  type LocalBrowserPage,
+  type LocalFileIdentity,
+} from "../../../api/desktop";
+import ChatLocalBrowserForm from "./ChatLocalBrowserForm";
 import styles from "../index.module.less";
 
 export default function ChatLocalBrowser({
@@ -15,6 +21,8 @@ export default function ChatLocalBrowser({
   onCancel,
   onChoose,
   onRemove,
+  identity,
+  instruction,
 }: {
   page: LocalBrowserPage | null;
   open: boolean;
@@ -26,8 +34,18 @@ export default function ChatLocalBrowser({
   onCancel: () => void;
   onChoose: (page: LocalBrowserPage, activate: boolean) => void;
   onRemove: () => void;
+  identity: () => LocalFileIdentity;
+  instruction: string;
 }) {
   const { t } = useTranslation();
+  const [formPage, setFormPage] = useState<LocalBrowserPage>();
+  const browser = desktopLocalBrowser();
+  const canFill =
+    browser?.forms &&
+    browser.suggestForm &&
+    browser.submitForm &&
+    browser.pendingForm &&
+    browser.acknowledgeForm;
   const urlCounts = new Map<string, number>();
   for (const item of pages ?? [])
     urlCounts.set(item.url, (urlCounts.get(item.url) ?? 0) + 1);
@@ -59,7 +77,27 @@ export default function ChatLocalBrowser({
                 : "localBrowser.chatPageDisclosure",
             )}
           </p>
+          {canFill && (
+            <Button
+              size="small"
+              icon={<ClipboardPen size={14} />}
+              disabled={busy || hasAttachments}
+              onClick={() => setFormPage(page)}
+            >
+              {t("localBrowser.forms")}
+            </Button>
+          )}
         </section>
+      )}
+      {formPage && page === formPage && (
+        <ChatLocalBrowserForm
+          request={() => ({ ...identity(), page: formPage })}
+          initialInstruction={instruction}
+          onClose={() => {
+            setFormPage(undefined);
+            onRemove();
+          }}
+        />
       )}
       <Modal
         title={t("localBrowser.chatPage")}

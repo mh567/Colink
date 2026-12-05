@@ -14,6 +14,9 @@ import { pathToFileURL } from "node:url";
 import {
   artifactExtension,
   CHANNELS,
+  type BrowserFormAcknowledgment,
+  type BrowserFormSubmission,
+  type BrowserFormSuggestion,
   type DocumentCreation,
   type LocalBrowserRead,
   type ScopeConsumption,
@@ -23,7 +26,11 @@ import {
 import { desktopLocale, desktopUpdateMessage } from "../shared/locales.js";
 import { createDataPaths, type DataPaths } from "./data-paths.js";
 import { readConnection, saveConnection } from "./connection-store.js";
-import { LocalBrowser, startBrowserWorker } from "./local-browser.js";
+import {
+  browserSubmissionReceipt,
+  LocalBrowser,
+  startBrowserWorker,
+} from "./local-browser.js";
 import {
   InvalidPptxCsv,
   LocalFiles,
@@ -83,6 +90,13 @@ const browser = new LocalBrowser(
     );
   },
   () => startBrowserWorker(portableRoot(), paths.root),
+  (userId) =>
+    browserSubmissionReceipt(
+      paths.root,
+      server!,
+      userId,
+      sidecar !== undefined,
+    ),
 );
 
 function clearLocalAccess(keepBrowser = false): void {
@@ -495,6 +509,105 @@ function registerIPC(): void {
       return result.response === 1;
     });
   });
+  ipcMain.handle(CHANNELS.browserForms, (event, request: LocalBrowserRead) => {
+    sender(event);
+    return browser.forms(request);
+  });
+  ipcMain.handle(
+    CHANNELS.browserAcknowledgeForm,
+    (event, request: BrowserFormAcknowledgment) => {
+      sender(event);
+      return browser.acknowledgeForm(request);
+    },
+  );
+  ipcMain.handle(
+    CHANNELS.browserPendingForm,
+    (event, request: LocalBrowserRead) => {
+      sender(event);
+      return browser.pendingForm(request);
+    },
+  );
+  ipcMain.handle(
+    CHANNELS.browserSuggestForm,
+    (event, request: BrowserFormSuggestion) => {
+      sender(event);
+      const endpoint = new URL(
+        `api/agents/${encodeURIComponent(
+          request.agentId,
+        )}/chat/local-browser-form`,
+        server!,
+      );
+      return browser.suggestForm(request, async (instruction, fields) => {
+        try {
+          const response = await net.fetch(endpoint.toString(), {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${request.accessToken}`,
+              "Content-Type": "application/json",
+              "Accept-Language": request.locale === "zh" ? "zh" : "en",
+            },
+            body: JSON.stringify({
+              instruction,
+              fields,
+              thread_id: request.conversationId.startsWith("draft:")
+                ? null
+                : request.conversationId,
+            }),
+            redirect: "error",
+            signal: AbortSignal.timeout(135_000),
+          });
+          if (!response.ok) throw new Error();
+          return (await response.json()).values as unknown;
+        } catch {
+          throw new Error("BROWSER_FORM_SUGGEST_FAILED");
+        }
+      });
+    },
+  );
+  ipcMain.handle(
+    CHANNELS.browserSubmitForm,
+    (event, request: BrowserFormSubmission) => {
+      sender(event);
+      return browser.submitForm(
+        request,
+        async ({ form, destination, changes }, page) => {
+          const strings = desktopLocale(
+            typeof request.locale === "string" ? request.locale : undefined,
+          );
+          const value = (item: string | boolean) =>
+            typeof item === "string"
+              ? JSON.stringify(item)
+              : item
+              ? strings.browserChecked
+              : strings.browserUnchecked;
+          const result = await dialog.showMessageBox(window!, {
+            type: "question",
+            title: strings.browserSubmitTitle,
+            message: strings.browserSubmitNotice,
+            detail: [
+              page.url,
+              form,
+              destination.label,
+              `${destination.method.toUpperCase()} ${destination.action_url}`,
+              `${strings.browserTarget} ${destination.target}`,
+              "",
+              ...changes.map(
+                ({ label, before, after }) =>
+                  `${JSON.stringify(label)}: ${value(before)} → ${value(
+                    after,
+                  )}`,
+              ),
+            ].join("\n"),
+            buttons: [strings.cancel, strings.browserSubmit],
+            defaultId: 0,
+            cancelId: 0,
+            noLink: true,
+          });
+          return result.response === 1;
+        },
+      );
+    },
+  );
   ipcMain.handle(CHANNELS.clear, (event, mode?: "scopes") => {
     sender(event);
     clearLocalAccess(mode === "scopes");

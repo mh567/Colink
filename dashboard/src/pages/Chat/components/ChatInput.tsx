@@ -1043,6 +1043,8 @@ const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(
                 void localFiles.choosePage(page, activate)
               }
               onRemove={localFiles.removePage}
+              identity={localFiles.browserIdentity}
+              instruction={text.trim()}
             />
           )}
           <ChatLocalFiles

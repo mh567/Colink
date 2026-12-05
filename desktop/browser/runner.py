@@ -20,6 +20,7 @@ from urllib.parse import SplitResult, urlsplit
 
 REQUEST_LIMIT = 16 * 1024
 WORKER_INPUT_LIMIT = 128 * 1024
+FORM_DOCUMENT_LIMIT = 256 * 1024
 ACTIONS = {
     "open": set(),
     "list": set(),
@@ -33,15 +34,18 @@ ACTIONS = {
     "discard_query": set(),
     "capture": {"tab_id", "url"},
     "forms": {"tab_id", "url"},
+    "verified_forms": {"tab_id", "url"},
     "form_snapshot": {"tab_id", "url", "form_id", "submit_id"},
     "submit_form": {"tab_id", "url", "form_id", "submit_id", "snapshot_id", "values"},
+    "submit_verified_form": {"tab_id", "url", "form_id", "submit_id", "snapshot_id", "values"},
     "prepare_upload": {"tab_id", "url", "selector"},
     "upload": {"tab_id", "url", "file_path", "selector"},
     "prepare_download": {"tab_id", "url", "download_url", "selector"},
     "download": {"tab_id", "url", "download_path", "download_url", "selector"},
     "close": set(),
 }
-FORM_ACTIONS = {"forms", "form_snapshot", "submit_form"}
+FORM_LIST_ACTIONS = {"forms", "verified_forms"}
+FORM_ACTIONS = FORM_LIST_ACTIONS | {"form_snapshot", "submit_form", "submit_verified_form"}
 FIELD_TYPES = {"text", "textarea", "select", "radio", "checkbox"}
 
 
@@ -393,13 +397,19 @@ FORM_PAGE = r"""
             node.type === "submit" && available(node))
             .map((node) => submitter(form, node, baseTarget)).filter(Boolean);
         const fields = listFields(elements);
-        const submissionState = elements.map((node) => [
-            id(node), attributes(node, ["type", "name", "disabled", "readonly", "form"]),
-            node.matches(":disabled"), node.value, node.checked, node.selectedIndex,
-            node.localName === "select" ? Array.from(node.options, (option) =>
-                [id(option), option.value, option.selected, option.disabled, option.hidden]) : null,
-            node.type === "file" ? Array.from(node.files ?? [], id) : null,
-        ]);
+        // Writable values are checked separately against the confirmed before/after state.
+        const writableNodes = new Set(fields.flatMap(({nodes}) => nodes));
+        const submissionState = elements.map((node) => {
+            const writable = writableNodes.has(node);
+            return [
+                id(node), attributes(node, ["type", "name", "disabled", "readonly", "form"]),
+                node.matches(":disabled"),
+                writable ? null : [node.value, node.checked, node.selectedIndex],
+                node.localName === "select" ? Array.from(node.options, (option) =>
+                    [id(option), option.value, !writable && option.selected, option.disabled, option.hidden]) : null,
+                node.type === "file" ? Array.from(node.files ?? [], id) : null,
+            ];
+        });
         const data = {
             id: id(form),
             label: attribute(form, "aria-label")?.trim() || attribute(form, "name") || id(form),
@@ -433,13 +443,75 @@ FORM_PAGE = r"""
     };
     const matches = (item, values) => item.fields.every((field) =>
         fieldState(field) === values[field.data.id]);
+    const staticPage = (root) => !root.querySelector(
+        "script, iframe, frame, object, embed, portal, fencedframe, meta[http-equiv]",
+    ) && [...root.querySelectorAll("*")].every((node) =>
+        [...node.attributes].every(({name, value}) =>
+            !name.startsWith("on") && !value.replace(/[\u0000-\u0020]/g, "").toLowerCase().startsWith("javascript:")));
+    const verifiedTarget = (form, submit) => {
+        const encoding = (attribute(submit.node, "formenctype") ??
+            attribute(form, "enctype") ?? "application/x-www-form-urlencoded").toLowerCase();
+        const action = attribute(submit.node, "formaction") ?? attribute(form, "action");
+        return Boolean(action?.trim()) && new URL(submit.action).origin === location.origin &&
+            submit.data.method !== "dialog" && submit.data.target.toLowerCase() === "_self" &&
+            encoding === "application/x-www-form-urlencoded" &&
+            [...formElements.call(form)].every((node) =>
+                !["file", "password", "image"].includes(node.type) &&
+                ["input", "button", "select", "textarea", "output", "fieldset"].includes(node.localName) &&
+                !node.hasAttribute("dirname"));
+    };
+    const verifiedPayload = (form, submit, changes) => {
+        // An inert form preserves native serialization without running site event handlers.
+        const inert = document.implementation.createHTMLDocument();
+        const copy = inert.createElement("form");
+        const clones = new Map();
+        for (const node of formElements.call(form)) {
+            if (node.matches(":disabled") || ["fieldset", "output"].includes(node.localName)) continue;
+            const clone = inert.importNode(node, true);
+            clone.removeAttribute("form");
+            if (node.localName === "select") {
+                for (const option of node.options)
+                    clone.options[option.index].selected = option.selected;
+            } else {
+                clone.value = node.value;
+                if (node.localName === "input") clone.checked = node.checked;
+            }
+            copy.append(clone);
+            clones.set(node, clone);
+        }
+        const selected = clones.get(submit.node);
+        if (!selected) return null;
+        const validate = !(form.noValidate || submit.node.formNoValidate);
+        for (const [node, property, value] of changes) {
+            const clone = clones.get(node);
+            if (!clone) return null;
+            clone[property] = value;
+            // The browser skips minlength for programmatic edits.
+            if (validate && property === "value" && clone.willValidate && clone.value &&
+                clone.value.length < clone.minLength) return null;
+        }
+        if (validate && !copy.checkValidity()) return null;
+        const normalize = (text) => text.replace(/\r\n|\r|\n/g, "\r\n");
+        return new URLSearchParams(Array.from(new FormData(copy, selected),
+            ([key, value]) => [normalize(key), normalize(value)]));
+    };
     const methods = {
-        list() {
+        staticSource(html) {
+            const template = document.createElement("template");
+            template.innerHTML = html;
+            return staticPage(template.content) && staticPage(document) &&
+                !navigator.serviceWorker?.controller;
+        },
+        list(verified = false) {
             snapshot = undefined;
             const forms = [];
+            if (verified && !staticPage(document)) return forms;
             let remaining = FORM_LIMIT;
             for (const form of document.forms) {
-                const {data} = read(form);
+                const {data, submitters} = read(form);
+                if (verified)
+                    data.submitters = submitters.filter((submit) => verifiedTarget(form, submit))
+                        .map(({data}) => data);
                 if (!data.fields.length || !data.submitters.length) continue;
                 remaining -= JSON.stringify(data).length + 1;
                 if (remaining < 0) return null;
@@ -471,7 +543,7 @@ FORM_PAGE = r"""
             };
             return result;
         },
-        fill(values) {
+        fill(values, notify = true) {
             const item = snapshot && current();
             if (!item || !matches(item, snapshot.original)) return false;
             const entries = Object.entries(values);
@@ -509,9 +581,10 @@ FORM_PAGE = r"""
                     expected[fieldId] = state;
                 }
             }
+            if (!notify) return changes;
             snapshot.expected = expected;
             for (const [node, property, value] of changes) node[property] = value;
-            for (const [node] of changes) {
+            for (const [node] of notify ? changes : []) {
                 if (!node.isConnected) break;
                 node.dispatchEvent(new Event("input", {bubbles: true, composed: true}));
                 if (!node.isConnected) break;
@@ -526,6 +599,21 @@ FORM_PAGE = r"""
             if (!item || !matches(item, confirmed.expected)) return false;
             HTMLElement.prototype.click.call(confirmed.submitter);
             return true;
+        },
+        prepareVerified(values) {
+            const form = snapshot?.form;
+            const submit = snapshot && current()?.submitters.find(({node}) => node === snapshot.submitter);
+            const changes = submit && staticPage(document) && !navigator.serviceWorker?.controller &&
+                verifiedTarget(form, submit) && methods.fill(values, false);
+            snapshot = undefined;
+            if (!Array.isArray(changes)) return null;
+            const params = verifiedPayload(form, submit, changes);
+            if (!params) return null;
+            const url = new URL(submit.action);
+            const method = submit.data.method.toUpperCase();
+            if (method === "GET") url.search = params.toString();
+            url.hash = "";
+            return {url: url.href, method, body: method === "POST" ? params.toString() : ""};
         },
     };
     return (source, action, ...args) => location.href === source &&
@@ -684,6 +772,7 @@ class PipeClient:
         self.next_id = 0
         self.usable = True
         self.download_events: deque[dict[str, Any]] | None = None
+        self.documents: dict[str, tuple[str, dict[str, Any] | None]] = {}
 
     def exchange(self, command: dict[str, Any]) -> dict[str, Any]:
         payload = memoryview(json.dumps(command).encode("utf-8") + b"\0")
@@ -714,6 +803,35 @@ class PipeClient:
                 if len(self.download_events) >= 128:
                     raise ValueError("Too many download events")
                 self.download_events.append(message)
+            session = message.get("sessionId")
+            if message.get("method") == "Network.responseReceived" and session in self.documents:
+                frame_id, _ = self.documents[session]
+                event = message["params"]
+                if event.get("type") == "Document" and event.get("frameId") == frame_id:
+                    response = event["response"]
+                    headers = {name.lower(): value for name, value in response["headers"].items()}
+                    csp = headers.get("content-security-policy", "")
+                    allowed = (
+                        response["status"] == 200
+                        and response["mimeType"] == "text/html"
+                        and not response.get("fromServiceWorker")
+                        and not response.get("fromDiskCache")
+                        and not response.get("fromPrefetchCache")
+                        and "refresh" not in headers
+                        and not re.search(
+                            r"(?:^|[;,\n])\s*(?:form-action|sandbox|upgrade-insecure-requests)\b",
+                            csp,
+                            re.I,
+                        )
+                    )
+                    self.documents[session] = (
+                        frame_id,
+                        {
+                            "loader": event["loaderId"],
+                            "request": event["requestId"],
+                            "allowed": allowed,
+                        },
+                    )
             if message.get("id") == command["id"] and message.get("sessionId") == command.get(
                 "sessionId"
             ):
@@ -768,7 +886,8 @@ class FormSession(PageSession):
         self.source = source
         self.loader = ""
         self.object_id = ""
-        self.snapshot: tuple[str, str, str] | None = None
+        self.snapshot: tuple[str, str, str, str] | None = None
+        self.verified = False
 
     async def start(self) -> None:
         frame = await self.frame()
@@ -866,11 +985,13 @@ def launch_browser(args: list[str]) -> tuple[subprocess.Popen[bytes], PipeClient
 
 
 class LocalBrowser:
-    def __init__(self, profile: Path):
+    def __init__(self, profile: Path, *, verified_forms: bool = False):
         self.profile = profile
+        self.verified_forms = verified_forms
         self.process: subprocess.Popen[bytes] | None = None
         self.client: PipeClient | None = None
         self.listed_urls: dict[str, str] = {}
+        self.document_sessions: dict[str, PageSession] = {}
         self.form_session: FormSession | None = None
         self.prepared: tuple[Any, ...] | None = None
         self.prepared_query: tuple[str, str, str, dict[str, Any]] | None = None
@@ -940,6 +1061,10 @@ class LocalBrowser:
                     raise BrowserError("BROWSER_START_FAILED")
                 self.client = client
                 await client.send("Browser.setDownloadBehavior", {"behavior": "deny"})
+                if self.verified_forms:
+                    for tab in await self.tab_targets():
+                        if not tab["url"]:
+                            await self.track_document(tab["id"])
         except Exception:
             if client is not None and self.client is None:
                 client.usable = False
@@ -976,6 +1101,9 @@ class LocalBrowser:
     async def tabs(self) -> list[dict[str, str]]:
         tabs = await self.tab_targets()
         self.listed_urls = {tab["id"]: tab["url"] for tab in tabs}
+        for tab_id in self.document_sessions.keys() - self.listed_urls.keys():
+            tracked = self.document_sessions.pop(tab_id)
+            tracked.client.documents.pop(tracked.session_id, None)
         return [{**tab, "url": display_url(tab["url"])} for tab in tabs]
 
     async def selected_tab(self, tab_id: str) -> dict[str, str]:
@@ -1128,12 +1256,70 @@ class LocalBrowser:
             with contextlib.suppress(CDPSessionError):
                 await page.client.send("Target.detachFromTarget", {"sessionId": page.session_id})
 
+    async def track_document(self, tab_id: str) -> PageSession:
+        from octop_browser.cdp.client import CDPSessionError
+
+        client = self.connection()
+        attachment = await client.send(
+            "Target.attachToTarget", {"targetId": tab_id, "flatten": True}
+        )
+        page = PageSession(client, attachment["sessionId"])
+        try:
+            frame = await page.frame()
+            client.documents[page.session_id] = (frame["id"], None)
+            await page.send(
+                "Network.enable",
+                {
+                    "maxTotalBufferSize": FORM_DOCUMENT_LIMIT * 2,
+                    "maxResourceBufferSize": FORM_DOCUMENT_LIMIT,
+                },
+            )
+        except CDPSessionError:
+            client.documents.pop(page.session_id, None)
+            with contextlib.suppress(CDPSessionError):
+                await client.send("Target.detachFromTarget", {"sessionId": page.session_id})
+            raise
+        self.document_sessions[tab_id] = page
+        return page
+
+    def observed_document(self, page: FormSession) -> dict[str, Any] | None:
+        session = self.document_sessions.get(page.tab_id)
+        if session is not None:
+            _, document = page.client.documents.get(session.session_id, ("", None))
+            if document and document["allowed"] and document["loader"] == page.loader:
+                return document
+        return None
+
+    async def verify_document(self, page: FormSession) -> bool:
+        from octop_browser.cdp.client import CDPSessionError
+
+        document = self.observed_document(page)
+        if document is None:
+            return False
+        observed = self.document_sessions[page.tab_id]
+        try:
+            response = await observed.send(
+                "Network.getResponseBody", {"requestId": document["request"]}
+            )
+            # Use the original response to catch script and removed policy declarations.
+            body = response["body"]
+            if response["base64Encoded"] or len(body.encode("utf-8")) > FORM_DOCUMENT_LIMIT:
+                return False
+            page.verified = await page.call("staticSource", body) is True
+        except (CDPSessionError, BrowserError):
+            return False
+        return page.verified
+
     async def form_action(
         self, name: str, url: str, tab_id: str, args: dict[str, Any]
     ) -> dict[str, Any]:
         from octop_browser.cdp.client import CDPSessionError
 
-        blocked = "BROWSER_READ_BLOCKED" if name == "forms" else "BROWSER_FORM_STALE"
+        if (self.verified_forms and name in {"forms", "submit_form"}) or (
+            not self.verified_forms and name in {"verified_forms", "submit_verified_form"}
+        ):
+            raise BrowserError("BROWSER_INVALID_REQUEST")
+        blocked = "BROWSER_READ_BLOCKED" if name in FORM_LIST_ACTIONS else "BROWSER_FORM_STALE"
         started_writing = False
         completed = False
         try:
@@ -1142,7 +1328,7 @@ class LocalBrowser:
             if not source or display_url(source) != url or self.listed_urls.get(tab_id) != source:
                 raise BrowserError(blocked)
             evidence = {"title": tab["title"], "url": url}
-            if name == "forms":
+            if name in FORM_LIST_ACTIONS:
                 await self.release_form_session()
                 client = self.connection()
                 attachment = await client.send(
@@ -1152,7 +1338,12 @@ class LocalBrowser:
                     client, attachment["sessionId"], tab_id, source
                 )
                 await page.start()
-                forms = await page.call("list")
+                if name == "verified_forms":
+                    forms = (
+                        await page.call("list", True) if await self.verify_document(page) else []
+                    )
+                else:
+                    forms = await page.call("list")
                 if not isinstance(forms, list):
                     raise BrowserError(blocked)
                 for form in forms:
@@ -1187,12 +1378,40 @@ class LocalBrowser:
                             "fields": public_fields(snapshot["fields"]),
                         }
                     )
-                    page.snapshot = (snapshot_id, form_id, submit_id)
+                    page.snapshot = (snapshot_id, form_id, submit_id, snapshot["action_url"])
                 else:
-                    if page.snapshot != (args["snapshot_id"], form_id, submit_id):
+                    stored, page.snapshot = page.snapshot, None
+                    if stored is None or stored[:3] != (args["snapshot_id"], form_id, submit_id):
                         raise BrowserError(blocked)
-                    page.snapshot = None
                     started_writing = True
+                    if name == "submit_verified_form":
+                        if not page.verified or self.observed_document(page) is None:
+                            raise BrowserError(blocked)
+                        # Cookie scope depends on the origin and path, not the query values.
+                        cookies = (await page.send("Network.getCookies", {"urls": [stored[3]]}))[
+                            "cookies"
+                        ]
+                        if (await page.frame())["loaderId"] != page.loader or (
+                            await self.selected_tab(tab_id)
+                        )["url"] != source:
+                            raise BrowserError(blocked)
+                        result = await page.call("prepareVerified", args["values"])
+                        if not isinstance(result, dict):
+                            raise BrowserError(blocked)
+                        scoped_cookies = sorted(
+                            [cookie for cookie in cookies if not cookie.get("partitionKey")],
+                            key=lambda cookie: -len(cookie["path"]),
+                        )
+                        completed = True
+                        return {
+                            "submission": {
+                                **result,
+                                "cookies": [
+                                    {"name": cookie["name"], "value": cookie["value"]}
+                                    for cookie in scoped_cookies
+                                ],
+                            }
+                        }
                     if await page.call("fill", args["values"]) is not True:
                         raise BrowserError(blocked)
                     if (
@@ -1211,7 +1430,11 @@ class LocalBrowser:
         except (CDPSessionError, TimeoutError):
             raise BrowserError("BROWSER_TASK_FAILED" if started_writing else blocked) from None
         except BrowserError as exc:
-            if name != "forms" and not started_writing and str(exc) == "BROWSER_TAB_NOT_FOUND":
+            if (
+                name not in FORM_LIST_ACTIONS
+                and not started_writing
+                and str(exc) == "BROWSER_TAB_NOT_FOUND"
+            ):
                 raise BrowserError(blocked) from None
             raise
         finally:
@@ -1498,6 +1721,7 @@ class LocalBrowser:
         client, process = self.client, self.process
         self.client, self.process = None, None
         self.form_session = None
+        self.document_sessions.clear()
         self.listed_urls.clear()
         self.prepared_query = None
         self.prepared = None
@@ -1522,8 +1746,10 @@ class LocalBrowser:
             client.reader.close()
 
 
-async def serve(profile: Path, source: BinaryIO, output: TextIO) -> None:
-    browser = LocalBrowser(profile)
+async def serve(
+    profile: Path, source: BinaryIO, output: TextIO, *, verified_forms: bool = False
+) -> None:
+    browser = LocalBrowser(profile, verified_forms=verified_forms)
     try:
         while line := await asyncio.to_thread(source.readline, WORKER_INPUT_LIMIT + 1):
             action = ""
@@ -1555,6 +1781,7 @@ def main() -> int:
     parser.add_argument("--profile", required=True, type=Path)
     # Go passes this capability marker so older packaged workers fail before launch.
     parser.add_argument("--private-debug-pipe", action="store_true")
+    parser.add_argument("--verified-forms", action="store_true")
     args = parser.parse_args()
     if not args.profile.is_absolute():
         print(json.dumps({"error": "BROWSER_INVALID_REQUEST"}), flush=True)
@@ -1565,7 +1792,9 @@ def main() -> int:
     os.environ["no_proxy"] = os.environ["NO_PROXY"] = "127.0.0.1,localhost,::1"
     sys.addaudithook(local_connections_only)
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "packages"))
-    asyncio.run(serve(args.profile, sys.stdin.buffer, sys.stdout))
+    asyncio.run(
+        serve(args.profile, sys.stdin.buffer, sys.stdout, verified_forms=args.verified_forms)
+    )
     return 0
 
 
